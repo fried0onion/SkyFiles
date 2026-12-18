@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "0.1.0",
+		"product_version": "0.1.0"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "0.1.0",
+			"ProductVersion": "0.1.0",
+			"CompanyName": "fried0onion",
+			"FileDescription": "Every cloud, one sky",
+			"LegalCopyright": "Copyright (c) 2026 fried0onion",
+			"ProductName": "SkyFiles",
+			"Comments": "Every cloud, one sky — unified cloud files and mounts"
+		}
+	}
+}

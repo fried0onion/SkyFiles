@@ -1,0 +1,229 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/fried0onion/SkyFiles/internal/model"
+	"github.com/fried0onion/SkyFiles/internal/paths"
+)
+
+// Client talks to a running skyfilesd daemon over its loopback HTTP JSON API,
+// authenticating each call with the per-run bearer token from DaemonInfo.
+type Client struct {
+	baseURL string
+	token   string
+	hc      *http.Client
+	info    model.DaemonInfo
+}
+
+// NewClient creates a client for an existing daemon connection using info's
+// loopback URL and bearer token. The HTTP timeout is intentionally zero so
+// long-running calls can be bounded by each call's context instead.
+func NewClient(info model.DaemonInfo) *Client {
+	return &Client{
+		baseURL: info.URL,
+		token:   info.Token,
+		info:    info,
+		hc:      &http.Client{Timeout: 0},
+	}
+}
+
+// Info returns the connection info the client was created with.
+func (c *Client) Info() model.DaemonInfo { return c.info }
+
+// Discover reads runtime/daemon.json from layout and verifies via GET /health
+// that the daemon is alive. Missing, malformed or unresponsive discovery data
+// returns an error wrapping model.ErrUnavailable.
+func Discover(layout paths.Layout) (*Client, model.DaemonInfo, error) {
+	infoPath := filepath.Join(layout.Runtime, "daemon.json")
+	raw, err := os.ReadFile(infoPath)
+	if err != nil {
+		return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon is not running", model.ErrUnavailable)
+	}
+	var info model.DaemonInfo
+	if err := json.Unmarshal(raw, &info); err != nil || info.URL == "" || info.Token == "" {
+		return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon info is invalid", model.ErrUnavailable)
+	}
+	hc := &http.Client{Timeout: 2 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, info.URL+"/health", nil)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon is not responding", model.ErrUnavailable)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon health check failed", model.ErrUnavailable)
+	}
+	return NewClient(info), info, nil
+}
+
+// Call invokes one daemon method. If out is non-nil the JSON result is decoded
+// into it. API errors are returned as *APIError (usable with errors.Is).
+func (c *Client) Call(ctx context.Context, method string, args any, out any) error {
+	if args == nil {
+		args = map[string]any{}
+	}
+	body, err := json.Marshal(Request{Method: method, Args: args})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/call", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", model.ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	if err != nil {
+		return err
+	}
+	var env struct {
+		OK     bool            `json:"ok"`
+		Result json.RawMessage `json:"result"`
+		Error  *APIError       `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		if resp.StatusCode == http.StatusUnauthorized {
+			return APIErrorf("auth", "daemon rejected the session token")
+		}
+		return APIErrorf("invalid_response", "daemon returned an invalid response (HTTP %d)", resp.StatusCode)
+	}
+	if !env.OK {
+		if env.Error != nil {
+			return env.Error
+		}
+		return APIErrorf("internal", "daemon request failed (HTTP %d)", resp.StatusCode)
+	}
+	if out != nil && len(env.Result) > 0 && string(env.Result) != "null" {
+		if err := json.Unmarshal(env.Result, out); err != nil {
+			return fmt.Errorf("decode daemon result: %w", err)
+		}
+	}
+	return nil
+}
+
+// CallSimple is a convenience helper for calls with no result payload.
+func (c *Client) CallSimple(ctx context.Context, method string, args any) error {
+	return c.Call(ctx, method, args, nil)
+}
+
+// EnsureRunning returns a client for the running daemon, starting skyfilesd
+// in the background if necessary. bin may be empty to auto-discover the
+// skyfilesd executable (SKYFILES_DAEMON_BIN, sibling of the current binary, or
+// PATH).
+func EnsureRunning(ctx context.Context, layout paths.Layout, bin string) (*Client, model.DaemonInfo, error) {
+	if client, info, err := Discover(layout); err == nil {
+		return client, info, nil
+	}
+	// Remove a stale discovery file so a fresh daemon can write a new one.
+	_ = os.Remove(filepath.Join(layout.Runtime, "daemon.json"))
+	if err := paths.Ensure(layout); err != nil {
+		return nil, model.DaemonInfo{}, err
+	}
+	if bin == "" {
+		bin = findDaemonBinary()
+	}
+	if bin == "" {
+		return nil, model.DaemonInfo{}, fmt.Errorf("%w: skyfilesd executable not found (set SKYFILES_DAEMON_BIN or place skyfilesd next to the app)", model.ErrUnavailable)
+	}
+	logPath := filepath.Join(layout.Logs, "daemon.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, model.DaemonInfo{}, fmt.Errorf("open daemon log: %w", err)
+	}
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = paths.ChildEnv(layout)
+	cmd.Dir = layout.Root
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = nil
+	cmd.SysProcAttr = detachedProcAttr()
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return nil, model.DaemonInfo{}, fmt.Errorf("start skyfilesd: %w", err)
+	}
+	// The child keeps its own inherited handle; the parent can close its copy.
+	_ = logFile.Close()
+	proc := cmd.Process
+	_ = proc.Release()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, model.DaemonInfo{}, ctx.Err()
+		case <-time.After(120 * time.Millisecond):
+		}
+		if client, info, err := Discover(layout); err == nil {
+			return client, info, nil
+		}
+	}
+	return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon did not become ready in time (see %s)", model.ErrUnavailable, logPath)
+}
+
+func findDaemonBinary() string {
+	if v := os.Getenv("SKYFILES_DAEMON_BIN"); v != "" {
+		return v
+	}
+	exe := "skyfilesd"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if self, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(self), exe)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	if p, err := exec.LookPath(exe); err == nil {
+		return p
+	}
+	return ""
+}
+
+// Stop asks the daemon to shut down and waits until it stops responding. It is
+// a no-op when no daemon is running and returns once discovery fails or ctx
+// expires.
+func Stop(ctx context.Context, layout paths.Layout) error {
+	client, _, err := Discover(layout)
+	if err != nil {
+		if errors.Is(err, model.ErrUnavailable) {
+			return nil
+		}
+		return err
+	}
+	if err := client.CallSimple(ctx, "daemon.shutdown", nil); err != nil {
+		var ae *APIError
+		if !errors.As(err, &ae) && !errors.Is(err, model.ErrUnavailable) {
+			return err
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, _, err := Discover(layout); err != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("daemon did not stop in time")
+}

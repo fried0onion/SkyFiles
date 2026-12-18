@@ -1,0 +1,574 @@
+name: Release SkyFiles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0). Defaults to build/config.yml version."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.x"
+  NODE_VERSION: "26"
+  WAILS_VERSION: "v3.1.0"
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXTRA_TAGS: "skyfuse,fuse3"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${{ github.ref_name }}"
+            VERSION="${VERSION#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release version: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SkyFiles release version: $VERSION"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libx11-dev \
+            libgtk-4-dev libwebkitgtk-6.0-dev \
+            libfuse3-dev fuse3 libayatana-appindicator3-dev
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build Wails app
+        run: wails3 build
+
+      - name: Build skyfilesd daemon
+        run: |
+          mkdir -p bin
+          go build -tags "skyfuse,fuse3" -trimpath -ldflags="-s -w" -o bin/skyfilesd ./cmd/skyfilesd
+
+      - name: Package Linux artifacts
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # .deb and AppImage via the Wails Linux tasks
+          wails3 task linux:create:deb
+          wails3 task linux:create:appimage
+
+          DEB=$(find bin -maxdepth 1 -name '*.deb' -type f | head -n 1 || true)
+          if [ -z "$DEB" ]; then
+            echo "No .deb package was produced in bin/" >&2
+            exit 1
+          fi
+          cp "$DEB" "dist/SkyFiles-${VERSION}-linux-${ARCH}.deb"
+
+          APPIMAGE=$(find bin build/linux -maxdepth 3 -name '*.AppImage' -type f | head -n 1 || true)
+          if [ -z "$APPIMAGE" ]; then
+            echo "No AppImage was produced" >&2
+            exit 1
+          fi
+          cp "$APPIMAGE" "dist/SkyFiles-${VERSION}-linux-${ARCH}.AppImage"
+
+          # Full archive and headless daemon archive
+          tar -czf "dist/SkyFiles-${VERSION}-linux-${ARCH}.tar.gz" \
+            -C "$GITHUB_WORKSPACE/bin" skyfiles skyfilesd \
+            -C "$GITHUB_WORKSPACE" LICENSE README.md
+          tar -czf "dist/SkyFiles-${VERSION}-headless-linux-${ARCH}.tar.gz" \
+            -C "$GITHUB_WORKSPACE/bin" skyfilesd \
+            -C "$GITHUB_WORKSPACE" LICENSE README.md
+
+          ls -lh dist
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (amd64)
+    runs-on: windows-latest
+    env:
+      EXTRA_TAGS: "skyfuse"
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = "${{ github.event.inputs.version }}"
+          if (-not $version -and "${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}" -replace '^v', ''
+          }
+          if (-not $version) {
+            $version = (Select-String -Path build/config.yml -Pattern '^\s*version:\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid release version: '$version'"
+            exit 1
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "SkyFiles release version: $version"
+
+      - name: Install Wails CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${env:WAILS_VERSION}
+          $wailsBin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $wailsBin
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build Wails app
+        run: wails3 build
+
+      - name: Build skyfilesd daemon
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          go build -tags "skyfuse" -trimpath -ldflags="-s -w" -o bin/skyfilesd.exe ./cmd/skyfilesd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign skyfiles.exe (Authenticode)
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "skyfiles-signing.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          try {
+            & signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD bin\skyfiles.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfxPath
+          }
+
+      - name: Create NSIS installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+          wails3 generate webview2bootstrapper -dir "build/windows/nsis"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location build/windows/nsis
+          try {
+            makensis "-DARG_WAILS_AMD64_BINARY=$env:GITHUB_WORKSPACE\bin\skyfiles.exe" project.nsi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Sign NSIS installer (Authenticode)
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "skyfiles-signing.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          try {
+            & signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD bin\skyfiles-amd64-installer.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfxPath
+          }
+
+      - name: Package Windows artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $installer = "bin\skyfiles-amd64-installer.exe"
+          if (-not (Test-Path $installer)) {
+            Write-Error "NSIS installer not found at $installer"
+            exit 1
+          }
+          Copy-Item $installer "dist\SkyFiles-${env:VERSION}-windows-amd64-setup.exe"
+          Compress-Archive -Force -Path bin\skyfiles.exe, bin\skyfilesd.exe, LICENSE, README.md `
+            -DestinationPath "dist\SkyFiles-${env:VERSION}-windows-amd64.zip"
+          Compress-Archive -Force -Path bin\skyfilesd.exe, LICENSE, README.md `
+            -DestinationPath "dist\SkyFiles-${env:VERSION}-headless-windows-amd64.zip"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universal)
+    runs-on: macos-latest
+    env:
+      # private_mac_apis enables transparent WKWebView over Liquid Glass.
+      # The runner build uses the WebDAV fallback; add "skyfuse" (and install
+      # macFUSE headers) if you want FUSE mounts in the packaged macOS app.
+      EXTRA_TAGS: "private_mac_apis"
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${{ github.ref_name }}"
+            VERSION="${VERSION#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release version: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SkyFiles release version: $VERSION"
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build universal app bundle
+        run: wails3 task darwin:package:universal
+
+      - name: Build universal skyfilesd daemon
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/skyfilesd-amd64 ./cmd/skyfilesd
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/skyfilesd-arm64 ./cmd/skyfilesd
+          lipo -create -output bin/skyfilesd bin/skyfilesd-amd64 bin/skyfilesd-arm64
+          rm -f bin/skyfilesd-amd64 bin/skyfilesd-arm64
+
+      # The desktop app looks for skyfilesd beside its own executable
+      # (Contents/MacOS), so the daemon must live inside the bundle.
+      # This runs before signing/notarization and before the DMG step
+      # below, which packages this existing bundle (bin/skyfiles.app).
+      - name: Bundle skyfilesd inside the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="bin/skyfiles.app"
+          if [ ! -d "$APP/Contents/MacOS" ]; then
+            echo "App bundle not found at $APP (Contents/MacOS missing)" >&2
+            find bin -maxdepth 2 -print || true
+            exit 1
+          fi
+          cp bin/skyfilesd "$APP/Contents/MacOS/skyfilesd"
+          chmod +x "$APP/Contents/MacOS/skyfilesd"
+          ls -lh "$APP/Contents/MacOS"
+
+      - name: Import signing certificate and sign app
+        if: env.APPLE_CERTIFICATE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          CERT_PATH="$RUNNER_TEMP/skyfiles-cert.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/skyfiles-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_CERTIFICATE" | openssl base64 -d -A -out "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          rm -f "$CERT_PATH"
+          IDENTITY="${APPLE_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/ {print $2; exit}')}"
+          if [ -z "$IDENTITY" ]; then
+            echo "No Developer ID Application signing identity found" >&2
+            exit 1
+          fi
+          codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" bin/skyfiles.app
+          codesign --verify --deep --strict --verbose=2 bin/skyfiles.app
+
+      - name: Notarize and staple app
+        if: env.APPLE_CERTIFICATE != '' && env.APPLE_ID != '' && env.APPLE_APP_SPECIFIC_PASSWORD != '' && env.APPLE_TEAM_ID != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent bin/skyfiles.app "$RUNNER_TEMP/SkyFiles-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/SkyFiles-notarize.zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple bin/skyfiles.app
+          xcrun stapler validate bin/skyfiles.app
+
+      - name: Package macOS artifacts
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          wails3 tool package --format dmg --name "skyfiles" --out "bin" \
+            --background "build/darwin/dmg-background.png" \
+            --volume-icon "build/darwin/icons.icns" \
+            --file-icon "build/darwin/icons.icns" \
+            --window-width 540 --window-height 380
+          DMG=$(find bin -maxdepth 1 -name '*.dmg' -type f | head -n 1 || true)
+          if [ -z "$DMG" ]; then
+            echo "No DMG produced in bin/" >&2
+            exit 1
+          fi
+          cp "$DMG" "dist/SkyFiles-${VERSION}-macOS-universal.dmg"
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/skyfiles-signing.keychain-db"
+            IDENTITY="${APPLE_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/ {print $2; exit}')}"
+            codesign --force --sign "$IDENTITY" --timestamp "dist/SkyFiles-${VERSION}-macOS-universal.dmg"
+          fi
+          ditto -c -k --keepParent bin/skyfiles.app "dist/SkyFiles-${VERSION}-macOS-universal.zip"
+          tar -czf "dist/SkyFiles-${VERSION}-headless-macOS-universal.tar.gz" \
+            -C bin skyfilesd -C "$GITHUB_WORKSPACE" LICENSE README.md
+          ls -lh dist
+
+      - name: Clean up signing keychain
+        if: always()
+        shell: bash
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/skyfiles-signing.keychain-db"
+          if [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish draft release
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    env:
+      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${{ github.ref_name }}"
+            VERSION="${VERSION#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release version: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SkyFiles release version: $VERSION"
+
+      - name: Verify version matches build/config.yml
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          CONFIG_VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          if [ "$CONFIG_VERSION" != "$VERSION" ]; then
+            echo "Version mismatch: release '$VERSION' vs build/config.yml '$CONFIG_VERSION'" >&2
+            exit 1
+          fi
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Generate SBOM (SPDX JSON)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          syft dir:. \
+            --exclude './.git/**' \
+            --exclude './frontend/node_modules/**' \
+            --exclude './frontend/dist/**' \
+            --exclude './bin/**' \
+            -o "spdx-json=dist/SkyFiles-${VERSION}-sbom.spdx.json"
+
+      - name: Generate update manifest (latest.json)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, datetime
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          dist = Path("dist")
+          skip = {"SHA256SUMS", "latest.json", "latest.json.sig"}
+          assets = []
+          for p in sorted(dist.iterdir()):
+              if not p.is_file() or p.name in skip:
+                  continue
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              assets.append({"name": p.name, "size": p.stat().st_size, "sha256": h.hexdigest()})
+          manifest = {
+              "schema": 1,
+              "product": "SkyFiles",
+              "version": version,
+              "tag": f"v{version}",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+              "assets": assets,
+          }
+          (dist / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(f"wrote latest.json with {len(assets)} assets")
+          PY
+
+      - name: Sign update manifest
+        if: env.UPDATE_SIGNING_KEY != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY_PATH="$RUNNER_TEMP/update-signing.pem"
+          printf '%s' "$UPDATE_SIGNING_KEY" > "$KEY_PATH"
+          trap 'rm -f "$KEY_PATH"' EXIT
+          openssl dgst -sha256 -sign "$KEY_PATH" -out dist/latest.json.sig dist/latest.json
+          echo "wrote dist/latest.json.sig"
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: SkyFiles v${{ steps.version.outputs.version }}
+          draft: true
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
