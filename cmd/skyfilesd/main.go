@@ -118,9 +118,9 @@ Accounts:
   accounts providers          List providers and their configuration fields
   accounts list               List configured accounts
   accounts add <provider> [--name NAME] [--alias ALIAS]
-              [--set key=value ...] [--secret key=value ...]
+              [--set key=value ...] [--secret key=value ...] [--secret-env key=ENV ...]
   accounts remove <id|name>   Remove an account
-  oauth <provider> --client-id ID [--client-secret SECRET] [--name NAME]
+  oauth <provider> --client-id ID [--client-secret SECRET | --client-secret-env ENV] [--name NAME]
                               Sign in with Google Drive, Dropbox or OneDrive
 
 Files:
@@ -223,8 +223,16 @@ func runServe(_ []string, stdout, stderr io.Writer) error {
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigc)
-	sig := <-sigc
-	fmt.Fprintf(stderr, "skyfilesd: received %s, shutting down\n", sig)
+	select {
+	case sig := <-sigc:
+		fmt.Fprintf(stderr, "skyfilesd: received %s, shutting down\n", sig)
+	case <-srv.Done():
+		// Shutdown was requested over the API (daemon.shutdown): the
+		// server has already stopped itself, so exit the process too
+		// instead of lingering as a stopped daemon holding its log.
+		fmt.Fprintf(stderr, "skyfilesd: stopped via daemon.shutdown, exiting\n")
+		return nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

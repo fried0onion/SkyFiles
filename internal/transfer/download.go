@@ -654,13 +654,32 @@ func publishPart(partPath, destPath, key string) error {
 		return publishPartCrossDevice(partPath, destPath, key)
 	}
 	if runtime.GOOS == "windows" {
-		if removeErr := os.Remove(destPath); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-			if renameErr := os.Rename(partPath, destPath); renameErr == nil {
-				return nil
-			}
+		if renameErr := renameReplacing(partPath, destPath); renameErr == nil {
+			return nil
 		}
 	}
 	return err
+}
+
+// renameReplacing moves src over dest on platforms where os.Rename cannot
+// replace an existing file (Windows). Unlike remove-then-rename, the old
+// destination is first moved aside to a backup and restored if the rename
+// fails, so a failed publish never destroys the user's existing file.
+func renameReplacing(src, dest string) error {
+	if err := os.Rename(src, dest); err == nil {
+		return nil
+	}
+	backup := dest + ".skyfiles-backup"
+	_ = os.Remove(backup)
+	if err := os.Rename(dest, backup); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dest); err != nil {
+		_ = os.Rename(backup, dest) // restore original
+		return err
+	}
+	_ = os.Remove(backup)
+	return nil
 }
 
 func publishPartCrossDevice(partPath, destPath, key string) error {
@@ -694,14 +713,12 @@ func publishPartCrossDevice(partPath, destPath, key string) error {
 	}
 	if err := os.Rename(hidden, destPath); err != nil {
 		if runtime.GOOS == "windows" {
-			if removeErr := os.Remove(destPath); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-				if renameErr := os.Rename(hidden, destPath); renameErr == nil {
-					cleanup = false
-					if rmErr := os.Remove(partPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-						return rmErr
-					}
-					return nil
+			if renameErr := renameReplacing(hidden, destPath); renameErr == nil {
+				cleanup = false
+				if rmErr := os.Remove(partPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					return rmErr
 				}
+				return nil
 			}
 		}
 		return err

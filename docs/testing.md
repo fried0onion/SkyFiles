@@ -2,8 +2,8 @@
 
 SkyFiles is verified in layers:
 
-- **Go unit/E2E tests** (`internal/**`, 170 `Test*` functions across 16
-  packages in 28 `*_test.go` files at the time of writing) cover the engine,
+- **Go unit/E2E tests** (`internal/**`, 180 `Test*` functions across 17
+  packages in 31 `*_test.go` files at the time of writing) cover the engine,
   providers, daemon, mounts, media, transfers, OAuth, uninstall and the
   appservice bridge. They avoid live network providers: cloud/WebDAV/S3
   behavior is exercised against local `httptest` fake servers and on-disk
@@ -115,7 +115,7 @@ instead of changing the committed dependency set by accident.
 
 ## 2. Go test inventory by package
 
-Counts below reflect the current tree (170 `Test*` functions across 16
+Counts below reflect the current tree (180 `Test*` functions across 17
 packages, including the `skyfuse`-tagged FUSE integration test that is
 excluded from untagged builds). `internal/transfer/transfer_test.go`
 contributes shared fakes/helpers only and contains no `Test*` functions;
@@ -129,16 +129,17 @@ per-file table with exact counts is in the appendix (section 6).
 | `internal/cache` | 11 | Range chunk caching and fetching only missing blocks; clamping/zero-length reads; staging promotion and full read; pin/unpin budgets and stats; eviction priority; expired vs fresh hot retention; free-space pressure eviction; staging recovery/persistence; separate thumbnail budget with segmented LRU; clear behavior; defaults and entry dropping |
 | `internal/config` | 4 | Account creation and encrypted credential round trip; favorites/recent/account removal cleanup; settings validation and persistence; OS integration manifest dedupe/list/clear |
 | `internal/daemon` | 4 | End-to-end with WebDAV mount (bootstrap fields, listings, upload/read/thumbnail, mkdir/copy/move/stat/delete, WebDAV mount read/write via HTTP, handle write/close/read, locks list, pin, cache stats, media URL range, unmount); chunked resumable upload integrity/offset/checksum/listing/finish/download/activity/clear history; media info + direct range + in-app transcode fragmented MP4 (ffmpeg required); settings save validation/persistence and uninstall plan/execute |
-| `internal/debuglog` | 12 | Debug-log env parsing (`SKYFILES_DEBUG` truthy/falsy/empty, `skydebug` build default, stderr toggle); disabled logging creates no file; file creation layout/format; log-before-init falls back to stderr; concurrent writes; rotation cap; secret redaction; init failure falls back to stderr; idempotent close; malformed format strings do not panic |
+| `internal/debuglog` | 14 | Debug-log env parsing (`SKYFILES_DEBUG` truthy/falsy/empty, `skydebug` build default, stderr toggle); disabled logging creates no file; file creation layout/format; log-before-init falls back to stderr; concurrent writes; rotation cap; secret redaction (including home-directory collapsing to `~`); init failure falls back to stderr; idempotent close; malformed format strings do not panic |
 | `internal/locks` | 10 | Shared reads; read blocks foreign write; write allows foreign reads; write blocks foreign writes; same-session acquisition; recursive mutation checks; rename checks; TTL expiry; release and release-session; concurrent stress |
 | `internal/media` | 10 | Thumbnails from file/bytes/range (image/video); missing ffmpeg behavior; canceled context; ffprobe MP4 WebView compatibility and MKV/AC3 transcode requirement; playback URL validation and loopback ProbeURL; transcode arguments (quality/hardware/software); real fragmented-MP4 transcode output and temp cleanup; H.264 encoder listing (skips if none advertised) |
 | `internal/mount` | 5 | WebDAV mount flow; WebDAV account-scoped mount; auto FUSE→WebDAV fallback and invalid mode validation; shutdown unmounts all; tagged real FUSE mount read/write/rename/unmount integration test |
 | `internal/oauth` | 3 | PKCE verifier/challenge and authorization URL; loopback authorization flow + token refresh against fake server; invalid state rejection |
 | `internal/ops` | 15 | Unified root + local list/stat/search; open/read range cache/leases; write handle edit/flush/promote/abort; flush and write-after-flush; truncate/create/create-conflict; conflict on flush; upload/put/mkdir/download/errors; delete/move lease checks; copy cross-account and move; pin/unpin/stats/too-large; thumbnail caching and disabled setting; staging recovery after reopen; scope resolution and mount path mapping; engine close flushes dirty handles |
-| `internal/providers` | 18 | S3 spec/factory, SigV4 known vector and encoding, request signing including `Content-MD5`, CRUD (upload/mkdir/copy/move/delete/stat/list), list pagination, error mapping, resumable multipart full upload/resume/integrity failures/overwrite+zero-byte, remote checksum. WebDAV spec/validation, provider CRUD, namespace/href mapping, read-range 200 slicing and bearer token, error mapping, base-path escaping |
+| `internal/providers` | 21 | S3 spec/factory, SigV4 known vector and encoding, request signing including `Content-MD5`, CRUD (upload/mkdir/copy/move/delete/stat/list), list pagination, error mapping, resumable multipart full upload/resume/integrity failures/overwrite+zero-byte, remote checksum. WebDAV spec/validation, provider CRUD, namespace/href mapping, read-range 200 slicing and bearer token, error mapping, base-path escaping. Local provider: symlink-aware root containment (escaping symlinks rejected for stat/read/delete/upload, internal symlinks allowed, normal ops unaffected) |
 | `internal/providers/cloud` | 28 | Dropbox, Google Drive, OneDrive fake-server core operations and `RemoteChecksum`; for each provider: chunked resumable uploads, checkpoint resume, expired session behavior, overwrite conflicts, zero-byte uploads, integrity mismatch handling; plus Google ambiguous-chunk recovery/update-existing/conflicts, Dropbox incorrect-offset recovery, OneDrive resume query/size mismatch |
 | `internal/transfer` | 30 | Hashing helpers and Dropbox content hash; downloads: success with checksum, content-hash/size-only verification, resume after failure, transient retry, corrupted prefix restart, trailing-part truncation, ETag change restart, validation/conflicts, integrity mismatch quarantine preserving destination, checksum provider error pausing for resume, cancel download + pending ordering, in-flight guard; uploads: staged resumable success/checkpoint resume/integrity/preconditions/modified staging; fallback success/read-back mismatch/retry non-retryable/provider checksum mismatch/skip read-back; chunked: complete flow, wrong expected SHA, incomplete/abort, list survives restart, finish resumes provider checkpoint, unknown size |
-| `internal/uninstall` | 5 | Plan modes (`everything`, `keep-settings`, `keep-data`); execute everything removes root; keep-settings preserves accounts/secrets; dirty staging blocks deletion unless forced; integration entries removed |
+| `internal/uninstall` | 7 | Plan modes (`everything`, `keep-settings`, `keep-data`); execute everything removes root; keep-settings preserves accounts/secrets; dirty staging blocks deletion unless forced; integration entries removed; dangerous data roots (filesystem root, home and its parents) refused; arbitrary integration locations (e.g. inside `~/.ssh`) refused |
+| `internal/paths` | 1 | ChildEnv strips secret-looking variables (tokens, AWS keys, API keys) and redirects temp variables into the layout |
 | `internal/vfs` | 3 | Unified root and local operations; search and path traversal validation; demo provider seeds workspace |
 
 ### Notable Go test techniques
@@ -313,8 +314,8 @@ require manual or future CI testing:
 
 ## Appendix: per-file Go test counts
 
-Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (28 files,
-170 functions; untagged run excludes the one `skyfuse`-tagged FUSE test):
+Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (31 files,
+180 functions; untagged run excludes the one `skyfuse`-tagged FUSE test):
 
 | File | `Test*` functions |
 | --- | --- |
@@ -324,10 +325,11 @@ Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (28 files,
 | `internal/cache/cache_test.go` | 11 |
 | `internal/config/config_test.go` | 4 |
 | `internal/daemon/daemon_test.go` | 4 |
-| `internal/debuglog/debuglog_test.go` | 12 |
+| `internal/daemon/client_test.go` | 1 |
+| `internal/debuglog/debuglog_test.go` | 14 |
 | `internal/locks/locks_test.go` | 10 |
 | `internal/media/media_test.go` | 4 |
-| `internal/media/playback_test.go` | 6 |
+| `internal/media/playback_test.go` | 7 |
 | `internal/mount/mount_test.go` | 4 |
 | `internal/mount/fuse_mount_test.go` (`skyfuse` tag) | 1 |
 | `internal/oauth/oauth_test.go` | 3 |
@@ -344,5 +346,7 @@ Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (28 files,
 | `internal/transfer/chunked_test.go` | 6 |
 | `internal/transfer/hash_test.go` | 2 |
 | `internal/transfer/transfer_test.go` (helpers/fakes only) | 0 |
-| `internal/uninstall/uninstall_test.go` | 5 |
+| `internal/paths/paths_test.go` | 1 |
+| `internal/providers/local_test.go` | 3 |
+| `internal/uninstall/uninstall_test.go` | 7 |
 | `internal/vfs/vfs_test.go` | 3 |

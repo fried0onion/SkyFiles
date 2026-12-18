@@ -86,6 +86,35 @@ func pathWithinRoot(root, p string) bool {
 	return true
 }
 
+// canonicalizePath evaluates symlinks in the longest existing ancestor of p
+// (or p itself) and appends any nonexistent trailing segments, so paths can
+// be compared across symlink differences such as macOS /var -> /private/var
+// or Windows short (RUNNER~1) vs long (runneradmin) temp names.
+func canonicalizePath(p string) string {
+	cur := p
+	var suffix []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+	eval, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return p
+	}
+	resolved := eval
+	for _, seg := range suffix {
+		resolved = filepath.Join(resolved, seg)
+	}
+	return resolved
+}
+
 // resolveLocalMediaPath validates that localPath lives inside layout.Root. It
 // resolves symlinks when the path exists so a link cannot escape the data root.
 func (s *Service) resolveLocalMediaPath(localPath string, requireFile bool) (string, error) {
@@ -110,25 +139,14 @@ func (s *Service) resolveLocalMediaPath(localPath string, requireFile bool) (str
 	if err != nil {
 		return "", &model.PathError{Op: "playback", Path: localPath, Err: err}
 	}
-	canonicalRoot := rootAbs
-	if resolvedRoot, rerr := filepath.EvalSymlinks(rootAbs); rerr == nil {
-		canonicalRoot = resolvedRoot
-	} else if !os.IsNotExist(rerr) {
-		return "", &model.PathError{Op: "playback", Path: localPath, Err: rerr}
-	}
-	if !pathWithinRoot(canonicalRoot, absPath) {
-		return "", &model.PathError{Op: "playback", Path: localPath, Err: fmt.Errorf("%w: path is outside the SkyFiles data root", model.ErrInvalidPath)}
-	}
-	canonicalPath := absPath
-	if resolved, rerr := filepath.EvalSymlinks(absPath); rerr == nil {
-		canonicalPath = resolved
-	} else if requireFile {
-		return "", &model.PathError{Op: "playback", Path: localPath, Err: rerr}
-	} else if !os.IsNotExist(rerr) {
-		return "", &model.PathError{Op: "playback", Path: localPath, Err: rerr}
-	}
+	canonicalRoot := canonicalizePath(rootAbs)
+	// Compare canonical (symlink-evaluated) forms on both sides: the root
+	// may itself sit under a symlinked temp dir (/var -> /private/var on
+	// macOS, short names on Windows), and a lexical absPath would then
+	// spuriously fail the containment check — or escape it via a link.
+	canonicalPath := canonicalizePath(absPath)
 	if !pathWithinRoot(canonicalRoot, canonicalPath) {
-		return "", &model.PathError{Op: "playback", Path: localPath, Err: fmt.Errorf("%w: path resolves outside the SkyFiles data root", model.ErrInvalidPath)}
+		return "", &model.PathError{Op: "playback", Path: localPath, Err: fmt.Errorf("%w: path is outside the SkyFiles data root", model.ErrInvalidPath)}
 	}
 	if requireFile {
 		st, serr := os.Stat(canonicalPath)

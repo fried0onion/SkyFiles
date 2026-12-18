@@ -146,8 +146,12 @@ states this, including how to turn it off. Logs live under the data root in
 
 - Debug build, logging too much: launch with `SKYFILES_DEBUG=0`.
 - Normal build, need debug logs: launch with `SKYFILES_DEBUG=1`.
-- The log rotates once past 8 MiB: the previous log is kept as
-  `logs/debug.log.1` next to `logs/debug.log`.
+- Logs are capped by rotation: `logs/debug.log` rotates at 4 MiB to
+  `logs/debug.log.1` (one backup, ~8 MiB total), and the auto-spawned
+  `logs/daemon.log` rotates at 1 MiB with one backup (2 MiB total), keeping
+  the whole logs directory around a 10 MiB budget. Individual lines are capped
+  at 4 KiB. Auto-spawned daemons write verbose logs to `debug.log` only and do
+  not mirror them into `daemon.log`.
 
 When reporting a bug from a personal machine, prefer the debug artifact and
 attach `logs/debug.log` (plus `logs/daemon.log`) from the data root above.
@@ -158,7 +162,7 @@ attach `logs/debug.log` (plus `logs/daemon.log`) from the data root above.
 | --- | --- |
 | Signing | None. Windows: no Authenticode (SmartScreen expected). macOS: adhoc `codesign` only, no Developer ID, no notarization (Gatekeeper expected). Linux tarballs are unsigned by nature. |
 | Installers | No NSIS installer, no `.deb`/`.AppImage`, no DMG, no MSIX. Archives only; extract and run. |
-| Linux `.deb` note | There is deliberately no dev `.deb`: the current nfpm config installs only `bin/skyfiles` with no `skyfilesd` beside it, so an installed `.deb` app could not auto-start its daemon. The tarball (app + daemon together) is the runnable Linux deliverable. The release workflow builds `.deb`/AppImage separately. |
+| Linux `.deb` note | There is deliberately no dev installer: Dev Builds artifacts are portable archives only. The release workflow builds `.deb` and AppImage installers using a release-specific nfpm config that includes `skyfilesd` and bundled `ffmpeg`/`ffprobe` beside `skyfiles`; the base `build/linux/nfpm/nfpm.yaml` remains minimal for local task builds. |
 | Native mounts - Linux | Included: Linux builds use `skyfuse,fuse3`. Native FUSE mounts need a working `fusermount3` on your machine; otherwise the WebDAV fallback is used. |
 | Native mounts - Windows | **Not included.** Windows dev builds omit the `skyfuse` tag (no WinFsp SDK needed on the CI runner), so mounts use the loopback WebDAV fallback. A native WinFsp build is roadmap/manual work. |
 | Native mounts - macOS | **Not included.** macOS dev builds omit `skyfuse` (no macFUSE headers on the CI runner), so mounts use the loopback WebDAV fallback. A native macFUSE build is roadmap/manual work. macOS builds do use `private_mac_apis` (Liquid Glass transparency). |
@@ -217,6 +221,7 @@ attach `logs/debug.log` (plus `logs/daemon.log`) from the data root above.
   14-day artifacts described above on push to `main` or manually via
   **Run workflow** (select `dev-01` there to test in-development changes).
 - `.github/workflows/release.yml` is the signed release pipeline
-  (tag/manual with version), publishing installers/packages and update
-  metadata to a GitHub Release. Dev artifacts are never published as releases
-  and carry no signing credentials.
+  (tag/manual with version), publishing native installers/packages (Linux
+  `.deb`/AppImage, Windows NSIS `setup.exe`, macOS universal `.dmg`) plus
+  portable `-debug` archives and update metadata to a GitHub Release. Dev
+  artifacts are never published as releases and carry no signing credentials.

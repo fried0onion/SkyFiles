@@ -71,7 +71,7 @@ function engineLabel(
   strategy: Strategy,
   file: RemoteFile,
 ): string {
-  if (engine === 'mpv') return 'Bundled MPV';
+  if (engine === 'mpv') return 'MPV (not yet available)';
   if (engine === 'transcode') return 'Local transcode (in-app)';
   if (strategy === 'transcode') return 'Auto · Local transcode';
   if (strategy === 'direct') return 'Auto · WebView';

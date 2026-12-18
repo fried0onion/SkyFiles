@@ -299,8 +299,10 @@ See [transfers.md](transfers.md) for journals, checksum matrix and API details.
   <auto|none|videotoolbox|nvenc|qsv|amf|vaapi>`.
 - **Current engine status:** ffmpeg/ffprobe are resolved from
   `SKYFILES_FFMPEG`/`SKYFILES_FFPROBE`, the executable directory, or `PATH`.
-  They are required on `PATH` in development; release bundling is planned.
-  MPV is not bundled or integrated yet; the `mpv` setting currently falls back
+  They are required on `PATH` in development; release installers and dev
+  archives bundle them best-effort beside the app when portable/platform
+  builds are available. MPV is not bundled or integrated yet; the `mpv`
+  setting currently falls back
   to in-app WebView direct playback or local transcode. See
   [media-playback.md](media-playback.md) for the full matrix and plans.
 

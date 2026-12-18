@@ -113,15 +113,23 @@ func TestDaemonEndToEndWithWebDAVMount(t *testing.T) {
 		t.Fatalf("files.read = %+v (%q)", readRes, raw)
 	}
 
-	// Thumbnail is generated locally at 720p tier and cached.
-	var thumb struct {
-		Data     string `json:"data"`
-		MimeType string `json:"mimeType"`
-	}
-	env.call(t, "files.thumbnail", map[string]any{"path": "/Demo/Photos/Sunrise.png"}, &thumb)
-	thumbBytes, _ := base64.StdEncoding.DecodeString(thumb.Data)
-	if len(thumbBytes) == 0 || (!strings.Contains(thumb.MimeType, "webp") && !strings.Contains(thumb.MimeType, "jpeg")) {
-		t.Fatalf("thumbnail mime=%q len=%d", thumb.MimeType, len(thumbBytes))
+	// Thumbnail is generated locally at 720p tier and cached. Requires
+	// ffmpeg on PATH (the Linux CI job installs it; Windows/macOS core CI
+	// jobs do not), so skip just this section when it is unavailable
+	// instead of failing the whole end-to-end test.
+	_, ffmpegErr := exec.LookPath("ffmpeg")
+	if ffmpegErr != nil {
+		t.Log("ffmpeg not available; skipping thumbnail assertions")
+	} else {
+		var thumb struct {
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		}
+		env.call(t, "files.thumbnail", map[string]any{"path": "/Demo/Photos/Sunrise.png"}, &thumb)
+		thumbBytes, _ := base64.StdEncoding.DecodeString(thumb.Data)
+		if len(thumbBytes) == 0 || (!strings.Contains(thumb.MimeType, "webp") && !strings.Contains(thumb.MimeType, "jpeg")) {
+			t.Fatalf("thumbnail mime=%q len=%d", thumb.MimeType, len(thumbBytes))
+		}
 	}
 
 	// Make folder, copy, move, delete.
@@ -248,7 +256,9 @@ func TestDaemonEndToEndWithWebDAVMount(t *testing.T) {
 	}
 	var stats model.CacheStats
 	env.call(t, "cache.stats", nil, &stats)
-	if stats.PinnedCount != 1 || stats.PinnedBytes <= 0 || stats.ThumbnailCount < 1 {
+	// ThumbnailCount is only expected when ffmpeg generated the thumbnail
+	// above; without ffmpeg there can be no cached thumbnails.
+	if stats.PinnedCount != 1 || stats.PinnedBytes <= 0 || (ffmpegErr == nil && stats.ThumbnailCount < 1) {
 		t.Fatalf("cache stats = %+v", stats)
 	}
 

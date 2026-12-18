@@ -28,9 +28,15 @@ Related documents: [documentation index](README.md),
 
 | Mode | What happens |
 | --- | --- |
-| `everything` (default) | Remove all recorded OS integration, stop the daemon, delete the entire data root. Refuses if dirty staging exists unless `--force` (which discards it). |
+| `everything` (default) | Remove all recorded OS integration, stop the daemon, delete the entire data root. Refuses if dirty staging exists unless `--force` (which discards it). Refuses outright if the data root is a dangerous path (filesystem root, home directory or its parent, a very shallow path, or a system directory), and refuses to remove integration entries whose recorded locations do not look like SkyFiles integration files. |
 | `keep-settings` | Remove OS integration, caches (including pinned offline files), thumbnails, media, logs, temp files, updates, runtime files, demo data and staging; keep `config/`, `secrets/` and `state/` so a reinstall keeps accounts and settings. Refuses if dirty staging exists unless `--force`. |
 | `keep-data` | Only stop the daemon and remove recorded OS integration. All local data (including staging and caches) stays; no `--force` needed. |
+
+> **File deletes are permanent.** Deleting files in SkyFiles (app, CLI, or a
+> mount) permanently deletes them from the connected cloud/local provider;
+> there is no SkyFiles recycle bin/trash. Provider-side trash (where the
+> cloud itself offers one) depends on that provider's API behavior and is
+> not relied on. FUSE `rmdir` only removes empty directories.
 
 ```bash
 skyfilesd uninstall                              # dry run, everything

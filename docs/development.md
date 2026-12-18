@@ -63,7 +63,7 @@ Taskfile.yml, build/       Wails/Task build orchestration
 | Linux runtime mount | FUSE3 + `fusermount3` (kernel FUSE) | WebDAV fallback works without FUSE |
 | Windows mount | WinFsp (runtime + SDK/headers for `skyfuse` cgo builds) | Not verified in this Linux environment |
 | macOS mount/material | macFUSE/FUSE-T for `skyfuse`; `private_mac_apis` tag for Liquid Glass transparency | Not verified in this Linux environment |
-| ffmpeg / ffprobe | On `PATH` for development, or `SKYFILES_FFMPEG`/`SKYFILES_FFPROBE`, or next to the binary | Required for thumbnails, probing and in-app transcode; tests skip when absent; release bundling planned |
+| ffmpeg / ffprobe | On `PATH` for development, or `SKYFILES_FFMPEG`/`SKYFILES_FFPROBE`, or next to the binary | Required for thumbnails, probing and in-app transcode; tests skip when absent; release installers and dev archives bundle them best-effort when a portable/platform build is available |
 | Python 3 | For `scripts/generate_icon.py` and optional link checks | Icon generation uses Pillow/standard libs as scripted |
 
 ## 3. Setup and running
@@ -156,7 +156,9 @@ typecheck a fresh checkout that has no generated bindings.
 Task shortcuts: `task build:daemon` builds `bin/skyfilesd` without tags;
 `task dev` runs Wails dev mode with `./build/config.yml` on port 9245; platform
 package tasks (`wails3 task linux:package`, `darwin:package:dmg`,
-`windows:package`) are used by the release workflow.
+`windows:package`) provide local baselines, while the release workflow builds
+complete native installers with `skyfilesd` and bundled ffmpeg/ffprobe (and the
+portable `-debug` archives).
 
 ### Environment variables
 
@@ -399,7 +401,8 @@ patch notes in `third_party/cgofuse/SKYFILES_PATCH.md` if updating it.
 Debug logging is opt-in: set `SKYFILES_DEBUG=1` for a normal binary, or build
 with the `skydebug` tag to default to verbose logging (silence with
 `SKYFILES_DEBUG=0`). Lines go to `<data root>/logs/debug.log` (rotated at
-8 MiB) and stderr (disable with `SKYFILES_DEBUG_STDERR=0`); the frontend
+4 MiB with one backup; ~8 MiB total, bounded with `daemon.log` near 10 MiB)
+and stderr (disable with `SKYFILES_DEBUG_STDERR=0`); the frontend
 logs to the webview console with `?debug=1`. See [debugging.md](debugging.md)
 for enablement, log locations, categories, redaction rules, and how to
 collect logs for bug reports. Logging must never panic, leak secrets, or

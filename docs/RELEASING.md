@@ -15,12 +15,14 @@ Related documents: [documentation index](README.md),
 > **Current status:** the tag-driven release workflow is implemented and
 > documented below, but it has **not yet been executed on GitHub runners** in
 > this repository. Signing/notarization steps are conditional on
-> maintainer-provided secrets and are unverified in CI. Release packages do not
-> currently bundle ffmpeg/ffprobe or MPV (development builds require
-> ffmpeg/ffprobe on `PATH`/override; see
-> [media-playback.md](media-playback.md) and [roadmap.md](roadmap.md)). The
-> workflow publishes `latest.json` metadata, but SkyFiles has no in-app
-> auto-updater yet.
+> maintainer-provided secrets and are unverified in CI. Normal release assets
+> are native installers (Linux `.deb`/AppImage, Windows NSIS `setup.exe`, macOS
+> universal `.dmg`); the `-debug` variants are portable archives for diagnostic
+> use. Release installers bundle ffmpeg/ffprobe best-effort where a portable or
+> platform-matching build is available (checksum verification at runtime is
+> still planned; see [media-playback.md](media-playback.md) and
+> [roadmap.md](roadmap.md)). MPV is not bundled. The workflow publishes
+> `latest.json` metadata, but SkyFiles has no in-app auto-updater yet.
 
 ## Versioning and release checklist
 
@@ -69,18 +71,42 @@ Use `skyfuse,fuse3` on Linux, `skyfuse` on Windows, and `private_mac_apis` on ma
 
 | Job | Runner | Produces |
 | --- | --- | --- |
-| `linux` (matrix `amd64`, `arm64`) | `ubuntu-24.04` (amd64), `ubuntu-24.04-arm` (arm64); native builds | `.deb`, AppImage, full `.tar.gz`, headless daemon `.tar.gz` |
-| `windows` | `windows-latest` | NSIS setup `.exe`, `.zip`, headless daemon `.zip` |
-| `macos` | `macos-latest` | Universal `.dmg`, universal `.zip` (app), headless universal daemon `.tar.gz` |
+| `linux` (matrix `amd64`, `arm64`) | `ubuntu-24.04` (amd64), `ubuntu-24.04-arm` (arm64); native builds | `.deb` installer, AppImage installer, portable `-debug.tar.gz`, headless daemon `.tar.gz` |
+| `windows` | `windows-latest` | NSIS `setup.exe` installer, portable `-debug.zip`, headless daemon `.zip` |
+| `macos` | `macos-latest` | Universal `.dmg` installer, portable `-debug.zip`, headless universal daemon `.tar.gz` |
 | `publish` | `ubuntu-latest` | SBOM, `latest.json` (+ optional signature), `SHA256SUMS`, draft GitHub Release |
 
 Each build job checks out the repo, sets up Go 1.27.x, Node 26, and Wails
 v3.1.0, installs platform build dependencies, runs `npm ci` in `frontend/`,
-builds the app with Wails (`wails3 build`, or
-`wails3 task darwin:package:universal` on macOS), builds `skyfilesd`, and
-uploads its distribution files as workflow artifacts. The publish job
-downloads all artifacts, generates the SBOM and update manifest, computes
-checksums, and creates the draft release with `GITHUB_TOKEN`
+fetches ffmpeg/ffprobe best-effort, builds the app with Wails (`wails3 build`,
+or `wails3 task darwin:package:universal` on macOS), builds `skyfilesd`, and
+uploads its distribution files as workflow artifacts. Normal builds are
+packaged as native installers:
+
+- **Linux:** the `.deb` (built from a release-specific nfpm config generated
+  from `build/linux/nfpm/nfpm.yaml`) places `skyfiles`, `skyfilesd` and any
+  bundled `ffmpeg`/`ffprobe` in `/usr/local/bin`; the AppImage extracts the
+  Wails-generated AppDir, adds the same sidecar binaries under `usr/bin`, and
+  repacks with `appimagetool`.
+- **Windows:** the NSIS installer includes `skyfiles.exe`, `skyfilesd.exe` and
+  any bundled `ffmpeg.exe`/`ffprobe.exe`; `skyfiles.exe` and `skyfilesd.exe`
+  are Authenticode-signed when a certificate secret is configured.
+- **macOS:** `skyfilesd` and any portable `ffmpeg`/`ffprobe` are copied into
+  `skyfiles.app/Contents/MacOS` before signing, notarization and DMG creation.
+
+Debug variants are built afterwards with the `skydebug` tag and zipped/tarred
+as portable archives (`-debug`) so they do not overwrite an installed stable
+app. The publish job downloads all artifacts, generates the SBOM and update
+manifest, computes checksums, and creates the draft release with `GITHUB_TOKEN`.
+All GitHub Actions are pinned to full commit SHAs and the `task` CLI by
+version. External build-tool downloads are verified before use:
+`appimagetool` against pinned SHA-256 hashes in the workflow env (refresh
+`APPIMAGETOOL_*_SHA256` when upstream rebuilds the rolling "continuous"
+asset — packaging then fails closed until updated), the johnvansickle
+ffmpeg tarball against its publisher `.md5`, and the BtbN Windows ffmpeg
+zip against its publisher `checksums.sha256`. Top-level workflow
+permissions are `contents: read`; only the `publish` job gets
+`contents: write`.
 (`contents: write`).
 
 ### Artifact naming
@@ -88,24 +114,38 @@ checksums, and creates the draft release with `GITHUB_TOKEN`
 `<version>` is the tag without the leading `v` (for example `0.1.0`). Release
 assets are named:
 
+Normal releases ship native installers; only the diagnostic `-debug` variants
+and the optional headless-daemon archives are portable archives.
+
 **Linux** (`<arch>` is `amd64` or `arm64`)
 
-- `SkyFiles-<version>-linux-<arch>.deb` — Debian/Ubuntu package
-- `SkyFiles-<version>-linux-<arch>.AppImage` — portable AppImage
-- `SkyFiles-<version>-linux-<arch>.tar.gz` — `skyfiles`, `skyfilesd`, `LICENSE`, `README.md`
-- `SkyFiles-<version>-headless-linux-<arch>.tar.gz` — `skyfilesd`, `LICENSE`, `README.md`
+- `SkyFiles-<version>-linux-<arch>.deb` — Debian/Ubuntu installer package
+  (`skyfiles`, `skyfilesd`, bundled `ffmpeg`/`ffprobe` when available)
+- `SkyFiles-<version>-linux-<arch>.AppImage` — portable AppImage installer
+  (single executable containing `skyfiles`, `skyfilesd` and bundled media tools)
+- `SkyFiles-<version>-linux-<arch>-debug.tar.gz` — portable debug archive
+  (skydebug build, verbose logging on by default)
+- `SkyFiles-<version>-headless-linux-<arch>.tar.gz` — optional `skyfilesd`
+  CLI/daemon archive, `LICENSE`, `README.md`
 
 **Windows** (`amd64`)
 
 - `SkyFiles-<version>-windows-amd64-setup.exe` — NSIS installer
-- `SkyFiles-<version>-windows-amd64.zip` — portable app + daemon archive
-- `SkyFiles-<version>-headless-windows-amd64.zip` — `skyfilesd.exe`, `LICENSE`, `README.md`
+  (`skyfiles.exe`, `skyfilesd.exe`, bundled `ffmpeg.exe`/`ffprobe.exe` when
+  available)
+- `SkyFiles-<version>-windows-amd64-debug.zip` — portable unsigned debug
+  archive (skydebug build, verbose logging on by default)
+- `SkyFiles-<version>-headless-windows-amd64.zip` — optional `skyfilesd.exe`,
+  `LICENSE`, `README.md`
 
 **macOS** (universal — arm64 + amd64)
 
 - `SkyFiles-<version>-macOS-universal.dmg` — signed/notarized app disk image
-- `SkyFiles-<version>-macOS-universal.zip` — zipped app bundle
-- `SkyFiles-<version>-headless-macOS-universal.tar.gz` — universal `skyfilesd`, `LICENSE`, `README.md`
+  (bundle contains `skyfilesd` and portable `ffmpeg`/`ffprobe` when available)
+- `SkyFiles-<version>-macOS-universal-debug.zip` — portable debug app archive
+  (skydebug build, verbose logging on by default)
+- `SkyFiles-<version>-headless-macOS-universal.tar.gz` — optional universal
+  `skyfilesd`, `LICENSE`, `README.md`
 
 **Release metadata**
 
@@ -154,14 +194,14 @@ How optional steps run:
 - **macOS notarization:** when `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and
   `APPLE_TEAM_ID` are set along with a signing identity, the workflow submits a
   zip of the app to `xcrun notarytool ... --wait` and staples the ticket with
-  `xcrun stapler staple` before creating the DMG/zip. Apple Developer ID
+  `xcrun stapler staple` before creating the DMG. Apple Developer ID
   credentials are required for public macOS releases; unsigned builds are
   ad-hoc signed by the Wails task and trigger Gatekeeper warnings.
 - **Windows signing:** when `WINDOWS_CERT_PFX_BASE64` is set, the workflow signs
-  `skyfiles.exe` with `signtool` (SHA-256, DigiCert timestamp) before packaging,
-  then signs the generated NSIS installer. Signing the installer and executable
-  with a trusted Authenticode certificate (or Azure Trusted Signing) is required
-  for public Windows releases.
+  both `skyfiles.exe` and `skyfilesd.exe` with `signtool` (SHA-256, DigiCert
+  timestamp) before packaging, then signs the generated NSIS installer. Signing
+  the installer and both executables with a trusted Authenticode certificate
+  (or Azure Trusted Signing) is required for public Windows releases.
 - **Update manifest signing:** when `UPDATE_SIGNING_KEY` is set, the publish job
   writes a temporary key file, produces `latest.json.sig` with
   `openssl dgst -sha256 -sign`, and deletes the key. Generate a dedicated key
@@ -218,13 +258,16 @@ The workflow leaves the GitHub Release as a **draft**. Before publishing:
    ```
 
 3. Verify platform signatures:
-   - macOS: `codesign --verify --deep --strict --verbose=2 SkyFiles.app` after
-     unzipping, and `spctl --assess --type execute --verbose SkyFiles.app`;
-     confirm the notarization ticket is stapled (`xcrun stapler validate SkyFiles.app`).
+   - macOS: mount the `.dmg`, copy `SkyFiles.app` out, then check
+     `codesign --verify --deep --strict --verbose=2 SkyFiles.app`, and
+     `spctl --assess --type execute --verbose SkyFiles.app`; confirm the
+     notarization ticket is stapled (`xcrun stapler validate SkyFiles.app`).
    - Windows: `Get-AuthenticodeSignature .\SkyFiles-<version>-windows-amd64-setup.exe`
-     and on `skyfiles.exe` inside the extracted zip; both should report `Valid`.
-   - Linux: install the `.deb` or run the AppImage binary; confirm it launches
-     and `skyfilesd --help`/`skyfilesd status` behave.
+     should report `Valid`; install it and verify both `skyfiles.exe` and
+     `skyfilesd.exe` in the install directory are validly signed.
+   - Linux: install the `.deb` (confirm `skyfiles`, `skyfilesd` and any
+     bundled `ffmpeg`/`ffprobe` in `/usr/local/bin`) or run the AppImage;
+     confirm it launches and `skyfilesd --help`/`skyfilesd status` behave.
 4. If `latest.json` is signed, verify the signature with the public key and
    check `latest.json` hashes match the downloaded assets.
 5. Smoke test the installer and uninstaller on at least one machine per OS,
@@ -255,7 +298,8 @@ npm ci --prefix frontend
 EXTRA_TAGS="skyfuse,fuse3" wails3 build
 go build -trimpath -o bin/skyfilesd ./cmd/skyfilesd
 
-# Packaging via Wails tasks:
+# Packaging via Wails tasks (local baseline only; the release workflow builds
+# the complete installers with skyfilesd and bundled ffmpeg/ffprobe):
 wails3 task linux:package
 wails3 task darwin:package:dmg
 wails3 task windows:package

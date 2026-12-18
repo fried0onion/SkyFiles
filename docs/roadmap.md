@@ -18,7 +18,7 @@ strictly serial dates.
 | Live OAuth verification | P0 | Google Drive, Dropbox and OneDrive are tested against local fake servers only | With maintainer-owned OAuth test clients, browser PKCE sign-in, refresh-token rotation/refresh, account test, list/stat/read/download and resumable upload succeed on each provider; token refresh after expiry works; disconnected/revoked token errors are surfaced clearly; results recorded in docs |
 | Cross-platform native verification (Windows/macOS) | P0 | FUSE mounts and native window materials are verified only on Linux (Debian 13 arm64); Windows WinFsp, macOS macFUSE/FUSE-T and macOS/Windows Wails builds are unverified | Windows and macOS builds compile with documented tag sets; WinFsp and macFUSE/FUSE-T mount/read/write/unmount pass manual test matrix; Linux/macOS/Windows window materials render or fall back correctly; `ui-linux-live`-equivalent live-build evidence captured and platform gaps documented |
 | Auto-start, tray behavior and OS integration manifest wiring | P1 | `autoStart` and `mountOnlyTray` are persisted settings only; close always hides to tray; production code records no OS integration entries; uninstaller replay is tested only with synthetic entries | Enabling start at login registers a login item/registry Run value/desktop autostart entry through validated helpers and records it in `config.json` `osIntegration`; disabling removes it; mount-only tray behavior matches the setting; uninstall removes exactly the recorded entries; tests cover record → uninstall → removed; shared drivers untouched |
-| Bundled ffmpeg/ffprobe per platform with checksum verification | P1 | Development builds require ffmpeg/ffprobe on `PATH`/env/adjacent path; release workflow does not bundle or verify them | Release packages include per-platform ffmpeg/ffprobe next to the app (or documented resource dir); resolver prefers bundled binaries in release builds over env/`PATH`; checksums verified before execution; licensing/attribution included; missing/corrupt binaries produce a clear disabled-media state and UI explanation |
+| Bundled ffmpeg/ffprobe per platform with checksum verification | P1 | Release installers/dev archives bundle ffmpeg/ffprobe best-effort beside the app, but macOS Homebrew builds are often non-portable, and binaries are not yet checksum-verified or license-packaged | Release packages include per-platform ffmpeg/ffprobe next to the app (or documented resource dir); resolver prefers bundled binaries in release builds over env/`PATH`; checksums verified before execution; licensing/attribution included; missing/corrupt binaries produce a clear disabled-media state and UI explanation |
 | CI matrix expansion | P1 | CI runs full tests/build only on Linux, with core Go tests/build on Windows/macOS; no race detector, frontend build on core runners, or release smoke tests | CI runs frontend typecheck/build on all OS where feasible, tagged FUSE test where `/dev/fuse` is available, race detector job (or documented TSan limitation), `govulncheck`/dependency scan, and uploads smoke artifacts; matrix documented in [testing.md](testing.md) |
 | Security hardening pass (0.1.x) | P1 | Known gaps include `ErrIntegrity` API code mapping, uninstall manifest path trust, parameterized security tests/fuzzing, no WebView/CSP audit | `ErrIntegrity` maps to `integrity` end-to-end; settings validation maps to `invalid_request`; uninstall manifest paths validated; fuzz tests for provider/XML/URL parsers added; internal security review completed against [security.md](security.md) checklist |
 
@@ -242,9 +242,11 @@ strictly serial dates.
 
 - **Priority:** P1 (release blocker for public distribution with media
   features).
-- **Current gap:** ffmpeg/ffprobe are not bundled yet; licensing choice
-  (GPL/LGPL build, codec patents) and checksum verification are unresolved in
-  the repository; ffmpeg is resolved from env/adjacent/PATH.
+- **Current gap:** release installers/dev archives bundle ffmpeg/ffprobe
+  best-effort when a portable/platform build is available, but the licensing
+  choice (GPL/LGPL build, codec patents), checksum verification and bundled
+  license notices are unresolved in the repository; ffmpeg resolution still
+  prefers env/adjacent/PATH over a verified bundled binary.
 - **Scope:** Decide GPL vs LGPL ffmpeg builds and MPV libmpv licensing mode
   (GPLv2+ vs LGPL), produce per-platform binaries, include license/attribution
   files and checksums, bundle into release packages, verify signatures/checksums

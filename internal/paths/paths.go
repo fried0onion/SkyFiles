@@ -111,9 +111,27 @@ func Ensure(l Layout) error {
 	return nil
 }
 
+// sensitiveEnvName reports whether an environment variable name looks
+// secret-bearing (tokens, passwords, cloud credentials, signing keys), so
+// ChildEnv never leaks such values to helper processes such as ffmpeg.
+func sensitiveEnvName(k string) bool {
+	up := strings.ToUpper(k)
+	if strings.HasPrefix(up, "AWS_") || strings.HasPrefix(up, "SKYFILES_") && up != "SKYFILES_HOME" && !strings.HasPrefix(up, "SKYFILES_DEBUG") && !strings.HasPrefix(up, "SKYFILES_FFMPEG") && !strings.HasPrefix(up, "SKYFILES_FFPROBE") && !strings.HasPrefix(up, "SKYFILES_DAEMON_BIN") {
+		return true
+	}
+	for _, frag := range []string{"SECRET", "TOKEN", "PASSWD", "PASSWORD", "CREDENTIAL", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "SESSION_KEY"} {
+		if strings.Contains(up, frag) {
+			return true
+		}
+	}
+	return false
+}
+
 // ChildEnv returns a copy of the current environment with all temp directory
-// variables redirected into the SkyFiles data root. Use it for every child
-// process (ffmpeg, helpers) so nothing lands in the OS temp directory.
+// variables redirected into the SkyFiles data root, and with secret-looking
+// variables (tokens, passwords, cloud credentials) removed. Use it for
+// every child process (ffmpeg, helpers) so nothing lands in the OS temp
+// directory and credentials do not leak to helpers that do not need them.
 func ChildEnv(l Layout) []string {
 	env := os.Environ()
 	drop := map[string]bool{"TMPDIR": true, "TMP": true, "TEMP": true, "SKYFILES_HOME": true}
@@ -125,6 +143,9 @@ func ChildEnv(l Layout) []string {
 				continue
 			}
 		} else if drop[k] {
+			continue
+		}
+		if sensitiveEnvName(k) {
 			continue
 		}
 		out = append(out, e)

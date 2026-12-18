@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/model"
@@ -143,12 +144,28 @@ func EnsureRunning(ctx context.Context, layout paths.Layout, bin string) (*Clien
 		return nil, model.DaemonInfo{}, fmt.Errorf("%w: skyfilesd executable not found (set SKYFILES_DAEMON_BIN or place skyfilesd next to the app)", model.ErrUnavailable)
 	}
 	logPath := filepath.Join(layout.Logs, "daemon.log")
+	// Keep the auto-spawned daemon's stderr log bounded too: rotate daemon.log
+	// at 1 MiB and keep one backup (2 MiB total), which together with the
+	// debug.log pair leaves the whole logs directory near 10 MiB even when
+	// verbose debug logging is on.
+	rotateDaemonLog(logPath, 1<<20)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, model.DaemonInfo{}, fmt.Errorf("open daemon log: %w", err)
 	}
 	cmd := exec.Command(bin, "serve")
-	cmd.Env = paths.ChildEnv(layout)
+	env := paths.ChildEnv(layout)
+	// Detailed daemon logs already go to <root>/logs/debug.log; silence the
+	// stderr mirror in this child so the same lines are not duplicated into
+	// daemon.log. A manually started `skyfilesd serve` still mirrors to its
+	// terminal unless SKYFILES_DEBUG_STDERR=0 is set by the user.
+	filtered := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "SKYFILES_DEBUG_STDERR=") {
+			filtered = append(filtered, kv)
+		}
+	}
+	cmd.Env = append(filtered, "SKYFILES_DEBUG_STDERR=0")
 	cmd.Dir = layout.Root
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -177,6 +194,17 @@ func EnsureRunning(ctx context.Context, layout paths.Layout, bin string) (*Clien
 	return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon did not become ready in time (see %s)", model.ErrUnavailable, logPath)
 }
 
+// rotateDaemonLog bounds the auto-spawned daemon's stderr log. If path is at
+// least maxBytes it is moved to path+".1" (replacing an older backup) before
+// the next launch appends a fresh file. Failures are ignored: logging must
+// never prevent the daemon from starting.
+func rotateDaemonLog(logPath string, maxBytes int64) {
+	if st, err := os.Stat(logPath); err == nil && st.Size() >= maxBytes {
+		_ = os.Remove(logPath + ".1")
+		_ = os.Rename(logPath, logPath+".1")
+	}
+}
+
 func findDaemonBinary() string {
 	if v := os.Getenv("SKYFILES_DAEMON_BIN"); v != "" {
 		return v
@@ -197,11 +225,13 @@ func findDaemonBinary() string {
 	return ""
 }
 
-// Stop asks the daemon to shut down and waits until it stops responding. It is
-// a no-op when no daemon is running and returns once discovery fails or ctx
-// expires.
+// Stop asks the daemon to shut down and waits until it stops responding
+// *and the process has exited*. Waiting only for discovery to disappear
+// races the child's final writes (atomic config/activity saves) and its
+// exit, which on Windows also leaves daemon.log locked. It is a no-op when
+// no daemon is running.
 func Stop(ctx context.Context, layout paths.Layout) error {
-	client, _, err := Discover(layout)
+	client, info, err := Discover(layout)
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
 			return nil
@@ -217,7 +247,7 @@ func Stop(ctx context.Context, layout paths.Layout) error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, _, err := Discover(layout); err != nil {
-			return nil
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -225,5 +255,23 @@ func Stop(ctx context.Context, layout paths.Layout) error {
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("daemon did not stop in time")
+	if time.Now().After(deadline) {
+		return fmt.Errorf("daemon did not stop in time")
+	}
+	// Discovery is gone; now wait for the process itself to exit so no
+	// final writes race the caller (e.g. TempDir cleanup in tests, or
+	// uninstall's RemoveAll of the data root). Skip when the server runs
+	// in this process (its Stop is synchronous and discovery loss already
+	// proves completion).
+	for info.PID != os.Getpid() && processAlive(info.PID) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("daemon process %d did not exit in time", info.PID)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
 }

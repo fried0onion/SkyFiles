@@ -101,6 +101,13 @@ Section
     
     !insertmacro wails.files
 
+    ; Sidecar binaries: the app and daemon resolve skyfilesd and ffmpeg/ffprobe
+    ; next to their own executable. /nonfatal keeps local builds working when
+    ; the optional ffmpeg/ffprobe files have not been staged in bin\.
+    File /nonfatal "..\..\..\bin\skyfilesd.exe"
+    File /nonfatal "..\..\..\bin\ffmpeg.exe"
+    File /nonfatal "..\..\..\bin\ffprobe.exe"
+
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
