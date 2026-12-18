@@ -21,7 +21,7 @@ the UI wizard and `skyfilesd accounts providers`:
 
 | Provider | ID | Status | Authentication / configuration | Notes and limits |
 | --- | --- | --- | --- | --- |
-| Local or NAS folder | `local` | Implemented and tested | Folder path | Path traversal guarded; symlinks skipped on list; supports any local/mounted share |
+| Local or NAS folder | `local` | Implemented and tested | Folder path | Path traversal and symlink-escape guarded (evaluated-path containment for every operation); symlinks skipped on list; supports any local/mounted share |
 | Demo cloud | `demo` | Implemented and tested | None (seeded under data root) | Creates sample Documents, Photos, Projects, Notes and README inside `<data root>/demo` on first use |
 | WebDAV / Nextcloud | `webdav` | Implemented and tested against fake server | Server URL, optional username, secret password | PROPFIND/GET/PUT/MKCOL/MOVE/COPY/DELETE; `Range` reads with 200-slice fallback; Basic auth; URL credentials rejected. Bearer token support exists in provider code/tests but is not yet exposed as a provider field. |
 | S3-compatible | `s3` | Implemented and tested against fake server | Endpoint (optional; AWS default), region, bucket, access key, secret key, optional prefix | SigV4; path-style for custom endpoints and virtual-hosted-style for AWS; multipart resumable uploads with checkpointing; checksum headers/ETag verification where exposed |
@@ -239,7 +239,8 @@ matrix and caveats.
   back to generated file glyphs/procedural art in the mock preview.
 - ffmpeg/ffprobe lookup order: `SKYFILES_FFMPEG` / `SKYFILES_FFPROBE`, the
   executable directory, then `PATH`. Development builds require ffmpeg on
-  `PATH`; release bundling is planned.
+  `PATH`; release installers and dev archives bundle ffmpeg/ffprobe
+  best-effort beside the app when a portable/platform build is available.
 
 ## 8. In-app media playback
 
@@ -416,9 +417,11 @@ Notable behavior:
   the data root, restricted child environments. See [security.md](security.md).
 - Packaging and distribution: direct GitHub Releases only. CI runs Linux build
   and tests plus core tests/builds on Windows and macOS. The release workflow
-  builds Linux `.deb`/AppImage/tar/headless, Windows NSIS/zip/headless, macOS
-  universal DMG/zip/headless, generates checksums, an SPDX SBOM and
-  `latest.json` (optionally signed). Signing hooks are conditional on
-  maintainer-provided secrets. The release workflow has not yet been run on
-  GitHub runners, and auto-update is not implemented (only manifest
-  generation). See [RELEASING.md](RELEASING.md).
+  builds native installers — Linux `.deb`/AppImage, Windows NSIS `setup.exe`,
+  macOS universal DMG — plus portable `-debug` archives and optional headless
+  daemon archives, generates checksums, an SPDX SBOM and `latest.json`
+  (optionally signed). Installers include `skyfilesd` and best-effort bundled
+  ffmpeg/ffprobe. Signing hooks are conditional on maintainer-provided
+  secrets. The release workflow has not yet been run on GitHub runners, and
+  auto-update is not implemented (only manifest generation). See
+  [RELEASING.md](RELEASING.md).

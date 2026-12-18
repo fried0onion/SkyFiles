@@ -221,9 +221,10 @@ func cmdAccountsAdd(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("accounts add", stderr)
 	name := fs.String("name", "", "account display name")
 	alias := fs.String("alias", "", "account alias used in paths")
-	var sets, secrets stringSlice
+	var sets, secrets, secretEnvs stringSlice
 	fs.Var(&sets, "set", "configuration key=value (repeatable)")
-	fs.Var(&secrets, "secret", "secret key=value (repeatable)")
+	fs.Var(&secrets, "secret", "secret key=value (repeatable; visible in process lists — prefer --secret-env)")
+	fs.Var(&secretEnvs, "secret-env", "secret key=ENV_VAR (repeatable; value read from environment, not argv)")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -254,6 +255,17 @@ func cmdAccountsAdd(args []string, stdout, stderr io.Writer) error {
 		k, v, err := parseKV(kv)
 		if err != nil {
 			return fmt.Errorf("--secret: %w", err)
+		}
+		creds[k] = v
+	}
+	for _, kv := range secretEnvs {
+		k, envName, err := parseKV(kv)
+		if err != nil {
+			return fmt.Errorf("--secret-env: %w", err)
+		}
+		v, ok := os.LookupEnv(envName)
+		if !ok {
+			return fmt.Errorf("--secret-env: environment variable %s is not set", envName)
 		}
 		creds[k] = v
 	}
@@ -810,8 +822,17 @@ func printMountRecord(w io.Writer, rec model.MountRecord) {
 	if rec.Mode == "webdav" {
 		fmt.Fprintf(w, "URL:      %s\n", rec.Location)
 		fmt.Fprintf(w, "Username: %s\n", rec.Username)
-		fmt.Fprintf(w, "Password: %s\n", rec.Token)
-		fmt.Fprintf(w, "Hint:     point any WebDAV client at %s with Basic auth (%s / the password above)\n", rec.Location, rec.Username)
+		// Never print the full mount token to a terminal/log: show the same
+		// masked form as the app UI. The full token is available in the
+		// SkyFiles app (Mounts page) for connecting a WebDAV client.
+		masked := rec.Token
+		if len(masked) > 12 {
+			masked = masked[:4] + "…" + masked[len(masked)-4:]
+		} else if masked != "" {
+			masked = "••••••••"
+		}
+		fmt.Fprintf(w, "Password: %s (full token shown in the SkyFiles app)\n", masked)
+		fmt.Fprintf(w, "Hint:     point any WebDAV client at %s with Basic auth (%s / the token from the app)\n", rec.Location, rec.Username)
 	} else {
 		fmt.Fprintf(w, "Hint:     open %s in your file manager\n", rec.Location)
 	}

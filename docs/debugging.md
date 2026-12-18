@@ -12,8 +12,17 @@ When enabled, every debug line is appended to both:
 
 - `<data root>/logs/debug.log` — created with directory mode `0700` and file
   mode `0600`, written under a mutex, and rotated to `debug.log.1` when it
-  exceeds 8 MiB (one backup is kept, so at most ~16 MiB is retained), and
-- stderr — unless `SKYFILES_DEBUG_STDERR=0` (or `false`/`no`/`off`).
+  would exceed 4 MiB (one backup is kept, so `debug.log` + `debug.log.1` are
+  bounded at roughly 8 MiB total), and
+- stderr — unless `SKYFILES_DEBUG_STDERR=0` (or `false`/`no`/`off`). When the
+  desktop app auto-spawns `skyfilesd`, it sets `SKYFILES_DEBUG_STDERR=0` for
+  that child so verbose lines are not duplicated into `daemon.log`; a manually
+  started `skyfilesd serve` still mirrors to its terminal.
+
+Individual log lines are capped at 4 KiB. The auto-spawned `logs/daemon.log`
+is separately rotated at 1 MiB with one backup (2 MiB total), keeping the whole
+logs directory near **10 MiB** as a hard design budget, even with verbose
+`skydebug` logging enabled.
 
 Line format (UTC, RFC 3339):
 
@@ -101,6 +110,7 @@ debug logs:
   signatures (signed-URL query strings are stripped entirely), and
 - vault contents or account credential values (config logging records only
   account ids, providers, aliases, and key counts).
+- the user's home-directory path prefix (collapsed to `~` in every line).
 
 Even so, treat a debug log as sensitive local data: it contains local paths,
 file names, and provider hostnames. Scan it before attaching it to a bug

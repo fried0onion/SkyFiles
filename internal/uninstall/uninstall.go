@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/config"
@@ -97,6 +98,51 @@ type Result struct {
 	RemovedItems       []string `json:"removedItems"`
 	RemovedIntegration []string `json:"removedIntegration"`
 	Warnings           []string `json:"warnings,omitempty"`
+}
+
+// validateDataRoot refuses obviously dangerous uninstall roots (filesystem
+// root, the home directory or any ancestor of it, very shallow paths, and
+// system directories). ModeEverything ends in os.RemoveAll(root), so a
+// misconfigured SKYFILES_HOME must never be able to aim it at the user's
+// whole home or operating system. Legitimate roots (the OS default under
+// ~/.local/share, %LOCALAPPDATA%, ~/Library/..., or a dedicated test
+// directory) pass.
+func validateDataRoot(root string) error {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return fmt.Errorf("invalid data root %q: %w", root, err)
+	}
+	if eval, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = eval
+	}
+	abs = filepath.Clean(abs)
+	if abs == filepath.Dir(abs) {
+		return fmt.Errorf("refusing to uninstall: data root %s is the filesystem root", abs)
+	}
+	parts := 0
+	for _, seg := range strings.Split(abs, string(filepath.Separator)) {
+		if seg != "" {
+			parts++
+		}
+	}
+	if parts < 3 {
+		return fmt.Errorf("refusing to uninstall: data root %s is too shallow to be a SkyFiles data root", abs)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if eval, err := filepath.EvalSymlinks(home); err == nil {
+			home = eval
+		}
+		home = filepath.Clean(home)
+		if abs == home || strings.HasPrefix(home, abs+string(filepath.Separator)) {
+			return fmt.Errorf("refusing to uninstall: data root %s is the home directory or one of its parents", abs)
+		}
+	}
+	for _, sys := range []string{"/etc", "/usr", "/var", "/opt", "/bin", "/sbin", "/boot", "/System", "/Library"} {
+		if abs == sys {
+			return fmt.Errorf("refusing to uninstall: data root %s is a system directory", abs)
+		}
+	}
+	return nil
 }
 
 func dirSize(path string) int64 {
@@ -194,6 +240,9 @@ func BuildPlan(layout paths.Layout, mode Mode) (*Plan, error) {
 	case ModeEverything, ModeKeepSettings, ModeKeepData:
 	default:
 		return nil, fmt.Errorf("unknown uninstall mode %q", mode)
+	}
+	if err := validateDataRoot(layout.Root); err != nil {
+		return nil, err
 	}
 	plan := &Plan{Root: layout.Root, Mode: mode}
 	entries, err := os.ReadDir(layout.Root)
@@ -323,6 +372,54 @@ func Execute(ctx context.Context, layout paths.Layout, mode Mode, force bool) (*
 	return res, nil
 }
 
+// validateIntegrationLocation guards file-based integration removal: the
+// manifest is app-written, but a tampered manifest must not be able to aim
+// uninstall at arbitrary user files. Only absolute paths to non-directory
+// files with integration-like names/locations, outside sensitive personal
+// directories, may be removed.
+func validateIntegrationLocation(loc string) error {
+	if !filepath.IsAbs(loc) {
+		return fmt.Errorf("integration location %q is not absolute", loc)
+	}
+	clean := filepath.Clean(loc)
+	info, err := os.Lstat(clean)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // nothing to remove; os.Remove below is a no-op path
+		}
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("integration location %s is a directory; refusing to remove it", clean)
+	}
+	parts := 0
+	for _, seg := range strings.Split(clean, string(filepath.Separator)) {
+		if seg != "" {
+			parts++
+		}
+	}
+	if parts < 3 {
+		return fmt.Errorf("integration location %s is too shallow; refusing to remove it", clean)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		sshDir := filepath.Join(home, ".ssh")
+		if clean == sshDir || strings.HasPrefix(clean, sshDir+string(filepath.Separator)) {
+			return fmt.Errorf("integration location %s is inside ~/.ssh; refusing to remove it", clean)
+		}
+	}
+	base := strings.ToLower(filepath.Base(clean))
+	ext := strings.ToLower(filepath.Ext(clean))
+	allowedExt := ext == ".desktop" || ext == ".lnk" || ext == ".plist" || ext == ".url" || ext == ".webloc" || ext == ".reg"
+	lowPath := strings.ToLower(clean)
+	allowedDir := strings.Contains(lowPath, "applications") || strings.Contains(lowPath, "autostart") ||
+		strings.Contains(lowPath, "launchagents") || strings.Contains(lowPath, "start menu") ||
+		strings.Contains(lowPath, "desktop") || strings.Contains(base, "skyfiles")
+	if !allowedExt && !allowedDir {
+		return fmt.Errorf("integration location %s does not look like a SkyFiles integration file; refusing to remove it", clean)
+	}
+	return nil
+}
+
 // removeIntegration removes one recorded external side effect.
 func removeIntegration(entry model.OSIntegrationEntry) error {
 	if entry.Location == "" {
@@ -332,6 +429,9 @@ func removeIntegration(entry model.OSIntegrationEntry) error {
 	case "registry":
 		return removeRegistry(entry.Location, entry.Detail)
 	case "shortcut", "desktop-entry", "login-item", "startup":
+		if err := validateIntegrationLocation(entry.Location); err != nil {
+			return err
+		}
 		err := os.Remove(entry.Location)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

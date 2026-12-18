@@ -37,6 +37,7 @@ env:
   GO_VERSION: "1.27.x"
   NODE_VERSION: "26"
   WAILS_VERSION: "v3.1.0"
+  TASK_VERSION: "v3.55.0"
 
 jobs:
   linux:
@@ -45,16 +46,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -90,7 +91,7 @@ jobs:
         shell: bash
         run: |
           go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
-          go install github.com/go-task/task/v3/cmd/task@latest
+          go install github.com/go-task/task/v3/cmd/task@${TASK_VERSION}
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install frontend dependencies
@@ -113,7 +114,23 @@ jobs:
           STATIC_OK=0
           if curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ffmpeg-static.tar.xz" \
               "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"; then
-            if tar -xJf "$RUNNER_TEMP/ffmpeg-static.tar.xz" -C "$RUNNER_TEMP/ffmpeg-extract" 2>/dev/null; then
+            # Verify against the publisher .md5 published alongside the
+            # tarball. Best-effort step: on mismatch/unavailable checksum,
+            # skip the static copy and fall back to the system ffmpeg.
+            FFMPEG_MD5_OK=0
+            if curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ffmpeg-static.tar.xz.md5" \
+                "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz.md5"; then
+              EXPECTED_MD5=$(awk '{print $1; exit}' "$RUNNER_TEMP/ffmpeg-static.tar.xz.md5")
+              ACTUAL_MD5=$(md5sum "$RUNNER_TEMP/ffmpeg-static.tar.xz" | awk '{print $1}')
+              if [ -n "$EXPECTED_MD5" ] && [ "$EXPECTED_MD5" = "$ACTUAL_MD5" ]; then
+                FFMPEG_MD5_OK=1
+              else
+                echo "::warning::johnvansickle ffmpeg MD5 mismatch (expected ${EXPECTED_MD5:-?}, got ${ACTUAL_MD5:-?}); skipping static download"
+              fi
+            else
+              echo "::warning::Could not download johnvansickle ffmpeg .md5; skipping static download"
+            fi
+            if [ "$FFMPEG_MD5_OK" = "1" ] && tar -xJf "$RUNNER_TEMP/ffmpeg-static.tar.xz" -C "$RUNNER_TEMP/ffmpeg-extract" 2>/dev/null; then
               for tool in ffmpeg ffprobe; do
                 SRC=$(find "$RUNNER_TEMP/ffmpeg-extract" -maxdepth 3 -name "$tool" -type f | head -n 1 || true)
                 if [ -n "$SRC" ]; then
@@ -315,7 +332,7 @@ jobs:
       # release workflow produces .deb/AppImage separately.
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: skyfiles-linux-amd64
           path: |
@@ -350,16 +367,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -386,7 +403,7 @@ jobs:
         run: |
           go install github.com/wailsapp/wails/v3/cmd/wails3@${env:WAILS_VERSION}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go install github.com/go-task/task/v3/cmd/task@latest
+          go install github.com/go-task/task/v3/cmd/task@${env:TASK_VERSION}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $wailsBin = Join-Path (go env GOPATH) "bin"
           Add-Content -Path $env:GITHUB_PATH -Value $wailsBin
@@ -408,6 +425,19 @@ jobs:
             $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
             $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
             Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zip -UseBasicParsing
+            # Verify SHA256 against the publisher checksums.sha256 asset in
+            # the same (rolling "latest") release, so this moves with the
+            # daily auto-build instead of pinning a hash that expires
+            # tomorrow. Reference: 2026-12-17 auto-build zip digest was
+            # ef81525cefe1c0eaa7ea935f2788b168c42b96b4bcfbacebcfefd2ec458ba1a5
+            # (GitHub API). Mismatch throws -> caught -> bundled=false.
+            $checksumsFile = Join-Path $env:RUNNER_TEMP "ffmpeg-checksums.sha256"
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256" -OutFile $checksumsFile -UseBasicParsing
+            $expectedLine = Get-Content $checksumsFile | Where-Object { $_ -match '\sffmpeg-master-latest-win64-gpl\.zip\s*$' } | Select-Object -First 1
+            if (-not $expectedLine) { throw "checksums.sha256 has no entry for ffmpeg-master-latest-win64-gpl.zip" }
+            $expectedHash = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+            $actualHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) { throw "BtbN ffmpeg zip SHA256 mismatch (expected $expectedHash, got $actualHash)" }
             Expand-Archive -Force $zip $extract
             foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
               $found = Get-ChildItem -Recurse $extract -Filter $tool | Select-Object -First 1
@@ -611,7 +641,7 @@ jobs:
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: skyfiles-windows-amd64
           path: |
@@ -646,7 +676,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve macOS arch
         id: arch
@@ -663,13 +693,13 @@ jobs:
           echo "Runner arch: $RAW -> $ARCH"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -696,7 +726,7 @@ jobs:
         shell: bash
         run: |
           go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
-          go install github.com/go-task/task/v3/cmd/task@latest
+          go install github.com/go-task/task/v3/cmd/task@${TASK_VERSION}
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install frontend dependencies
@@ -954,7 +984,7 @@ jobs:
           ls -lh dist
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: skyfiles-macos-${{ steps.arch.outputs.arch }}
           path: dist/*-macos-*.zip
@@ -996,7 +1026,7 @@ jobs:
       contents: write
     steps:
       - name: Download workflow artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
 

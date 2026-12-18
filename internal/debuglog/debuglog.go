@@ -5,9 +5,10 @@
 // tag unless SKYFILES_DEBUG is explicitly falsy (0, false, no, off). SetEnabled
 // overrides both for tests and embedders. When enabled, lines are appended to
 // <data root>/logs/debug.log (creating directories with mode 0700 and the
-// file with mode 0600; the file rotates to debug.log.1 past 8 MiB, keeping
-// one backup) and also written to stderr unless SKYFILES_DEBUG_STDERR is
-// 0/false/no/off.
+// file with mode 0600; the file rotates to debug.log.1 past 4 MiB, keeping
+// one backup, so the paired files are bounded at roughly 8 MiB total even in
+// verbose debug builds) and also written to stderr unless SKYFILES_DEBUG_STDERR
+// is 0/false/no/off. Individual log lines are capped at 4 KiB.
 //
 // Call Init early (daemon Server.Start and the Wails main) with the data-root
 // layout; Close on shutdown. Before Init, Logf writes only to stderr when
@@ -33,9 +34,19 @@ import (
 )
 
 // MaxLogBytes is the size at which debug.log rotates to debug.log.1.
-const MaxLogBytes int64 = 8 << 20
+//
+// With one backup retained, debug.log + debug.log.1 are bounded at roughly
+// 2*MaxLogBytes (8 MiB). The auto-spawned daemon.log is separately capped at
+// 2 MiB total (1 MiB + one backup), keeping the total logs directory near
+// 10 MiB even in debug builds that default to verbose logging.
+const MaxLogBytes int64 = 4 << 20
 
-const logFileName = "debug.log"
+const (
+	logFileName = "debug.log"
+	// maxLogLineBytes bounds a single formatted line (including the trailing
+	// newline) so an unexpectedly huge argument cannot overrun the rotation cap.
+	maxLogLineBytes = 4 << 10
+)
 
 // truthyEnvValues are SKYFILES_DEBUG values that enable logging.
 var truthyEnvValues = map[string]bool{"1": true, "true": true, "yes": true, "on": true}
@@ -249,6 +260,14 @@ func formatLine(level, category, format string, args []any) (line string) {
 	}()
 	msg := fmt.Sprintf(format, args...)
 	msg = Redact(msg)
+	// Collapse the user's home directory to "~" so shared debug logs do
+	// not disclose the account name / full local path prefix.
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		msg = strings.ReplaceAll(msg, home, "~")
+		if slashHome := filepath.ToSlash(home); slashHome != home {
+			msg = strings.ReplaceAll(msg, slashHome, "~")
+		}
+	}
 	msg = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(msg)
 	ts := time.Now().UTC().Format(time.RFC3339)
 	return ts + " " + level + " [" + cleanCategory(category) + "] " + msg
@@ -358,6 +377,11 @@ func (fl *fileLogger) write(line string, stderrOn bool) {
 	}
 	if fl.file != nil {
 		data := []byte(line + "\n")
+		if len(data) > maxLogLineBytes {
+			// Keep the beginning of the line (timestamp, level, category) and
+			// mark the truncation; this also keeps rotation bounds strict.
+			data = append([]byte(line[:maxLogLineBytes-len("...\n")]), []byte("...\n")...)
+		}
 		if fl.size > 0 && fl.size+int64(len(data)) > fl.maxBytes {
 			fl.rotateLocked()
 		}

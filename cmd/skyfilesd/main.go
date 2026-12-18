@@ -118,9 +118,9 @@ Accounts:
   accounts providers          List providers and their configuration fields
   accounts list               List configured accounts
   accounts add <provider> [--name NAME] [--alias ALIAS]
-              [--set key=value ...] [--secret key=value ...]
+              [--set key=value ...] [--secret key=value ...] [--secret-env key=ENV ...]
   accounts remove <id|name>   Remove an account
-  oauth <provider> --client-id ID [--client-secret SECRET] [--name NAME]
+  oauth <provider> --client-id ID [--client-secret SECRET | --client-secret-env ENV] [--name NAME]
                               Sign in with Google Drive, Dropbox or OneDrive
 
 Files:

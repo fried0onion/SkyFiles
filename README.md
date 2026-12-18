@@ -312,10 +312,12 @@ browser mock; native window materials should be verified on real OS builds.
 
 Direct GitHub Releases only — no app-store builds. See
 [docs/RELEASING.md](docs/RELEASING.md) and `.github/workflows/release.yml`:
-Linux AppImage/deb/tar + headless, Windows NSIS/zip + headless, macOS
-universal DMG/zip + headless, `SHA256SUMS`, SBOM and release notes. Signing
-(Apple Developer ID + notarization, Windows Authenticode) is wired into the
-workflow behind repository secrets.
+Linux AppImage/deb installers + debug tarball/headless, Windows NSIS `setup.exe`
+installer + debug zip/headless, macOS universal DMG installer + debug zip/
+headless, `SHA256SUMS`, SBOM and release notes. Normal releases are native
+installers; debug builds are portable archives. Signing (Apple Developer ID +
+notarization, Windows Authenticode) is wired into the workflow behind
+repository secrets.
 
 ## Security notes
 

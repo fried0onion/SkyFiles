@@ -1083,3 +1083,24 @@
     display: none;
   }
 }
+
+/* Visible indicator when the UI is backed by the in-memory mock (browser
+   dev server / ?mock=1) instead of the real SkyFiles Engine. */
+.mock-mode-banner {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  max-width: min(92vw, 640px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  color: #1c1205;
+  background: #f5c542;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}

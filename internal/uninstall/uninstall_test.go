@@ -192,3 +192,59 @@ func TestIntegrationEntriesAreRemoved(t *testing.T) {
 		t.Fatalf("manifest not cleared: %v", reopened.IntegrationEntries())
 	}
 }
+
+func TestValidateDataRootRejectsDangerousRoots(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home dir")
+	}
+	dangerous := []string{"/", home, filepath.Dir(home)}
+	for _, root := range dangerous {
+		if err := validateDataRoot(root); err == nil {
+			t.Errorf("validateDataRoot(%q) = nil, want refusal", root)
+		}
+		if _, err := BuildPlan(paths.New(root), ModeEverything); err == nil {
+			t.Errorf("BuildPlan(%q) = nil error, want refusal", root)
+		}
+	}
+	// A dedicated subdirectory of a temp dir (and of home) is fine.
+	if err := validateDataRoot(filepath.Join(t.TempDir(), "skyfiles-data")); err != nil {
+		t.Errorf("dedicated temp root refused: %v", err)
+	}
+	if err := validateDataRoot(filepath.Join(home, ".local", "share", "skyfiles")); err != nil {
+		t.Errorf("default-style home data root refused: %v", err)
+	}
+}
+
+func TestValidateIntegrationLocationRejectsArbitraryFiles(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home dir")
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(sshDir, "skyfiles-id-testkey")) })
+	sshFile := filepath.Join(sshDir, "skyfiles-id-testkey")
+	if err := os.WriteFile(sshFile, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateIntegrationLocation(sshFile); err == nil {
+		t.Fatal("file inside ~/.ssh must be refused even with a matching basename")
+	}
+	plain := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateIntegrationLocation(plain); err == nil {
+		t.Fatal("arbitrary non-integration file must be refused")
+	}
+	desktop := filepath.Join(t.TempDir(), "skyfiles.desktop")
+	if err := os.WriteFile(desktop, []byte("[Desktop Entry]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateIntegrationLocation(desktop); err != nil {
+		t.Fatalf("desktop entry refused: %v", err)
+	}
+}

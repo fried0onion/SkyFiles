@@ -6,7 +6,56 @@ Semantic Versioning. Author/maintainer: fried0onion.
 
 ## [Unreleased]
 
+### Security fixes
+
+- Local provider symlink containment: every operation now resolves the
+  longest existing path ancestor with `EvalSymlinks` and requires the result
+  to stay inside the evaluated provider root, so a symlink inside a local/NAS
+  folder can no longer be used to stat, read, write, or delete files outside
+  that folder (previously only a lexical check was applied).
+- Uninstall safety: the data root is validated before any removal
+  (filesystem root, home directory and its parents, very shallow paths, and
+  system directories are refused), and recorded OS-integration file
+  removals are validated to integration-like locations outside sensitive
+  directories such as `~/.ssh`.
+- FUSE `rmdir` now enforces POSIX empty-directory-only semantics
+  (`ENOTEMPTY` for non-empty directories) instead of recursively deleting.
+- Child processes (ffmpeg, auto-spawned daemon) no longer inherit
+  secret-looking environment variables; `ChildEnv` strips token/password/
+  credential/API-key and non-allowlisted `SKYFILES_*` values.
+- Windows/cross-device download publish and local-provider overwrite no
+  longer delete the destination before renaming: the old file is moved
+  aside and restored if the rename fails.
+- Debug logs collapse the user's home directory to `~`.
+- CLI: `accounts add --secret-env key=ENV` and
+  `oauth --client-secret-env ENV` read secrets from the environment instead
+  of argv; the WebDAV mount token is no longer printed in full by
+  `skyfilesd` (masked, as in the app UI).
+- CI supply chain: all Actions pinned to full commit SHAs, Go `task` CLI
+  pinned by version, release workflow top-level permissions reduced to
+  `contents: read` (write only on the publish job), `appimagetool` verified
+  against pinned SHA-256 hashes, and bundled ffmpeg downloads verified
+  against publisher checksums (johnvansickle `.md5`, BtbN
+  `checksums.sha256`).
+- Frontend: the MPV option is now labelled "MPV (not yet available)" instead
+  of implying a bundled engine, and browser mock mode shows a clear
+  "Demo mode" banner.
+
 ### Added
+
+- Release packaging now ships native installers for normal builds: Linux `.deb`
+  and AppImage include `skyfilesd` plus best-effort bundled ffmpeg/ffprobe,
+  the Windows NSIS installer includes `skyfilesd.exe` and bundled
+  `ffmpeg.exe`/`ffprobe.exe` (with app + daemon Authenticode signing), and the
+  macOS universal DMG bundles `skyfilesd` and portable ffmpeg/ffprobe inside
+  `SkyFiles.app` before signing/notarization. Portable `-debug` archives remain
+  diagnostic tools and are not installers; normal desktop zip/tarball variants
+  were removed from releases (optional headless daemon archives remain).
+- Debug logging size budget: `logs/debug.log` now rotates at 4 MiB (one backup,
+  ~8 MiB total), lines are capped at 4 KiB, and the auto-spawned `daemon.log`
+  rotates at 1 MiB with one backup while the child silences its stderr mirror,
+  keeping the logs directory near a 10 MiB budget even in verbose `skydebug`
+  builds.
 
 - Frontend unit test suite (Vitest 3, headless Node, no jsdom): `vitest`
   devDependency, `frontend/vitest.config.ts`, `npm test` / `npm run

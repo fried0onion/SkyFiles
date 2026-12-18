@@ -457,7 +457,10 @@ func (f *fuseFS) Unlink(path string) int {
 	return mapFuseErr(f.engine.Delete(ctx, u, "fuse", f.sessionID))
 }
 
-// Rmdir removes an empty directory, rejecting non-directories with ENOTDIR.
+// Rmdir removes only an empty directory, rejecting non-directories with
+// ENOTDIR and non-empty directories with ENOTEMPTY (POSIX rmdir semantics).
+// Recursive deletion is available via Unlink on files and explicit
+// RemoveAll-style operations, never implicitly through Rmdir.
 func (f *fuseFS) Rmdir(path string) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -466,8 +469,19 @@ func (f *fuseFS) Rmdir(path string) int {
 	}
 	ctx, cancel := f.opCtx()
 	defer cancel()
-	if rf, err := f.engine.Stat(ctx, u); err == nil && !rf.IsDir {
+	rf, err := f.engine.Stat(ctx, u)
+	if err != nil {
+		return mapFuseErr(err)
+	}
+	if !rf.IsDir {
 		return -fuse.ENOTDIR
+	}
+	children, err := f.engine.List(ctx, u)
+	if err != nil {
+		return mapFuseErr(err)
+	}
+	if len(children) > 0 {
+		return -fuse.ENOTEMPTY
 	}
 	return mapFuseErr(f.engine.Delete(ctx, u, "fuse", f.sessionID))
 }

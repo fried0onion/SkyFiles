@@ -29,12 +29,13 @@ segmented selector:
 | --- | --- | --- |
 | `auto` | Auto (OS/WebView + in-app fallback) — hardware decode for compatible files, local ffmpeg transcode otherwise | Chooses direct `/media` playback when the probe says `webViewCompatible`, otherwise `/transcode`; direct playback errors also fall back automatically to transcode at the current position |
 | `transcode` | Local transcode — always play through the in-app ffmpeg transcoder | Uses `/transcode` whenever a transcode URL exists, otherwise direct `/media` |
-| `mpv` | Bundled MPV (native embedded engine when available) — stays inside the SkyFiles window | **Not shipped yet.** Player uses direct `/media` when present, otherwise `/transcode`, labels the path "Bundled MPV", and adds the note "MPV embedded engine activates when the native host is available." Playback remains in-app; no external player is launched |
+| `mpv` | MPV (not yet available) — native embedded engine planned; stays inside the SkyFiles window | **Not shipped yet.** Player uses direct `/media` when present, otherwise `/transcode`, labels the path "MPV (not yet available)", and notes that MPV is not bundled yet and currently falls back in-app. Playback remains in-app; no external player is launched |
 
 The Settings copy states that all playback happens inside SkyFiles, Auto uses
 OS/WebView hardware decode for compatible files and falls back to local ffmpeg
-transcode in-app, Bundled MPV uses the embedded native engine *where
-available*, and SkyFiles never opens an external player. The UI also notes that
+transcode in-app, the future embedded MPV engine will use the native engine
+*where available* (it is not bundled yet), and SkyFiles never opens an
+external player. The UI also notes that
 external player windows are never launched by default.
 
 **External default-app opening status:** the context menu exposes **Open**
@@ -265,7 +266,8 @@ video files. It chooses a strategy:
 2. Engine `transcode` and `transcodeUrl` present → **transcode**; otherwise
    direct if available.
 3. Engine `mpv` → direct if `mediaUrl` present, else transcode; labels the
-   engine "Bundled MPV" with the conditional native-host note (see Section 1).
+   engine "MPV (not yet available)" with a not-bundled-yet fallback note
+   (see Section 1).
 4. Engine `auto` → direct when `playback.webViewCompatible && mediaUrl`;
    else transcode when `transcodeUrl`; else direct when `mediaUrl`; else demo.
 
@@ -309,10 +311,14 @@ Player behavior:
   transcode unavailable`. Probe fails and `media.info` uses extension
   heuristics; direct playback may still work.
 - **Development builds require ffmpeg and ffprobe on `PATH` (or env/sibling
-  override).** The current release workflow does not yet bundle ffmpeg/ffprobe
-  binaries with Linux/macOS/Windows packages and does not verify ffmpeg
-  checksums at startup. Bundled per-platform binaries with checksums are
-  planned; see [roadmap.md](roadmap.md) and [improvements.md](improvements.md).
+  override).** Release installers (Linux `.deb`/AppImage, Windows NSIS, macOS
+  DMG) and Dev Builds archives fetch and bundle ffmpeg/ffprobe best-effort
+  beside the app/daemon where a portable or platform-matching build is
+  available; if bundling fails the UI still works with probing/thumbnails
+  disabled and macOS records the reason in `FFMPEG_NOT_BUNDLED.txt`. Bundled
+  binaries are not yet checksum-verified at startup; verified per-platform
+  binaries with checksums are planned (see [roadmap.md](roadmap.md) and
+  [improvements.md](improvements.md)).
 - ffmpeg licensing (GPL vs LGPL builds, codec patents) and MPV licensing
   (GPLv2+ or LGPL mode) are noted in [improvements.md](improvements.md) and must
   be resolved for distributable release bundles.

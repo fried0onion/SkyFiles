@@ -72,7 +72,63 @@ func (p *LocalProvider) resolve(remote string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", model.ErrInvalidPath
 	}
-	return full, nil
+	// Symlink-aware containment: lexical checks alone let a symlink inside
+	// the root (or a symlinked parent directory) escape to anywhere on
+	// disk, and Stat/ReadRange/Upload/Delete would follow it. Resolve the
+	// longest existing ancestor (including full itself) and require the
+	// fully evaluated path to stay within the evaluated root. Nonexistent
+	// trailing segments (a new upload target) are appended after the
+	// evaluated ancestor. A dangling/unresolvable symlink is rejected.
+	rootEval, err := filepath.EvalSymlinks(p.root)
+	if err != nil {
+		rootEval = p.root
+	}
+	cur := full
+	var suffix []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+	evalCur, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", model.ErrInvalidPath
+	}
+	resolved := evalCur
+	for _, seg := range suffix {
+		resolved = filepath.Join(resolved, seg)
+	}
+	rel, err = filepath.Rel(rootEval, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", model.ErrInvalidPath
+	}
+	return resolved, nil
+}
+
+// renameOverWithBackup moves src over dst where os.Rename cannot replace
+// an existing file (Windows): dst is first moved aside and restored if the
+// rename fails, so the existing file is never lost to a failed overwrite.
+func renameOverWithBackup(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	backup := dst + ".skyfiles-backup"
+	_ = os.Remove(backup)
+	if err := os.Rename(dst, backup); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		_ = os.Rename(backup, dst)
+		return err
+	}
+	_ = os.Remove(backup)
+	return nil
 }
 
 func fileFromInfo(remote string, info os.FileInfo) model.RemoteFile {
@@ -249,12 +305,9 @@ func (p *LocalProvider) Upload(ctx context.Context, remote string, r io.Reader, 
 	_ = os.Chmod(tmpName, 0o644)
 	debuglog.Logf("provider", "local upload staged remote=%s size=%d", remote, size)
 	if err := os.Rename(tmpName, full); err != nil {
-		if overwrite {
-			_ = os.Remove(full)
-			if err2 := os.Rename(tmpName, full); err2 == nil {
-				cleanup = false
-				return nil
-			}
+		if overwrite && renameOverWithBackup(tmpName, full) == nil {
+			cleanup = false
+			return nil
 		}
 		return mapOSError(err)
 	}

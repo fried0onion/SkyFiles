@@ -392,3 +392,46 @@ func TestBadFormatDoesNotPanic(t *testing.T) {
 		t.Fatalf("bad-format line missing:\n%s", raw)
 	}
 }
+
+func TestDefaultLogBudgetAndLineTruncation(t *testing.T) {
+	if MaxLogBytes != 4<<20 {
+		t.Fatalf("MaxLogBytes = %d, want 4 MiB active log cap", MaxLogBytes)
+	}
+	if 2*MaxLogBytes > 8<<20 {
+		t.Fatalf("debug.log + debug.log.1 budget = %d, want <= 8 MiB", 2*MaxLogBytes)
+	}
+	resetGlobal(t)
+	SetEnabled(true)
+	t.Setenv("SKYFILES_DEBUG_STDERR", "0")
+	layout := paths.New(t.TempDir())
+	if err := Init(layout); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = Close() }()
+	Logf("test", "oversized %s", strings.Repeat("a", 20000))
+	raw, err := os.ReadFile(filepath.Join(layout.Logs, logFileName))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	line := strings.TrimSuffix(string(raw), "\n")
+	if len(line)+1 > maxLogLineBytes {
+		t.Fatalf("line length %d exceeds maxLogLineBytes %d", len(line)+1, maxLogLineBytes)
+	}
+	if !strings.HasSuffix(line, "...") || !strings.HasPrefix(line, "20") {
+		t.Fatalf("truncated line lost prefix/suffix marker: %q", line[:min(len(line), 80)])
+	}
+}
+
+func TestFormatLineRedactsHomeDir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || home == "/" {
+		t.Skip("no usable home dir")
+	}
+	line := formatLine("DEBUG", "test", "path=%s/file", []any{home})
+	if strings.Contains(line, home) {
+		t.Fatalf("home dir leaked into log line: %q", line)
+	}
+	if !strings.Contains(line, "~/file") {
+		t.Fatalf("expected ~ collapsed path, got %q", line)
+	}
+}

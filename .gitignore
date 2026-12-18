@@ -61,6 +61,13 @@ Thumbs.db
 *.p12
 *.pfx
 *.key
+vault.enc
+daemon.json
+
+# Runtime logs (data root normally lives outside the repo; never commit)
+*.log
+*.log.1
+logs/
 
 # Python helper caches
 __pycache__/

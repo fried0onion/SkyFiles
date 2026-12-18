@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/daemon"
@@ -17,10 +18,18 @@ func cmdOAuth(args []string, stdout, stderr io.Writer) error {
 	name := fs.String("name", "", "display name (defaults to the provider name)")
 	alias := fs.String("alias", "", "folder name in the unified filesystem")
 	clientID := fs.String("client-id", "", "OAuth client ID / app key")
-	clientSecret := fs.String("client-secret", "", "OAuth client secret / app secret")
+	clientSecret := fs.String("client-secret", "", "OAuth client secret / app secret (visible in process lists; prefer --client-secret-env)")
+	clientSecretEnv := fs.String("client-secret-env", "", "name of an environment variable holding the OAuth client secret")
 	accountType := fs.String("account-type", "common", "OneDrive account type: common, consumers or organizations")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *clientSecretEnv != "" {
+		v, ok := os.LookupEnv(*clientSecretEnv)
+		if !ok {
+			return fmt.Errorf("--client-secret-env: environment variable %s is not set", *clientSecretEnv)
+		}
+		*clientSecret = v
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: skyfilesd oauth <gdrive|dropbox|onedrive> [--name NAME] [--alias ALIAS] --client-id ID [--client-secret SECRET]")

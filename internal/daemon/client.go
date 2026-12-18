@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/model"
@@ -143,12 +144,28 @@ func EnsureRunning(ctx context.Context, layout paths.Layout, bin string) (*Clien
 		return nil, model.DaemonInfo{}, fmt.Errorf("%w: skyfilesd executable not found (set SKYFILES_DAEMON_BIN or place skyfilesd next to the app)", model.ErrUnavailable)
 	}
 	logPath := filepath.Join(layout.Logs, "daemon.log")
+	// Keep the auto-spawned daemon's stderr log bounded too: rotate daemon.log
+	// at 1 MiB and keep one backup (2 MiB total), which together with the
+	// debug.log pair leaves the whole logs directory near 10 MiB even when
+	// verbose debug logging is on.
+	rotateDaemonLog(logPath, 1<<20)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, model.DaemonInfo{}, fmt.Errorf("open daemon log: %w", err)
 	}
 	cmd := exec.Command(bin, "serve")
-	cmd.Env = paths.ChildEnv(layout)
+	env := paths.ChildEnv(layout)
+	// Detailed daemon logs already go to <root>/logs/debug.log; silence the
+	// stderr mirror in this child so the same lines are not duplicated into
+	// daemon.log. A manually started `skyfilesd serve` still mirrors to its
+	// terminal unless SKYFILES_DEBUG_STDERR=0 is set by the user.
+	filtered := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "SKYFILES_DEBUG_STDERR=") {
+			filtered = append(filtered, kv)
+		}
+	}
+	cmd.Env = append(filtered, "SKYFILES_DEBUG_STDERR=0")
 	cmd.Dir = layout.Root
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -175,6 +192,17 @@ func EnsureRunning(ctx context.Context, layout paths.Layout, bin string) (*Clien
 		}
 	}
 	return nil, model.DaemonInfo{}, fmt.Errorf("%w: daemon did not become ready in time (see %s)", model.ErrUnavailable, logPath)
+}
+
+// rotateDaemonLog bounds the auto-spawned daemon's stderr log. If path is at
+// least maxBytes it is moved to path+".1" (replacing an older backup) before
+// the next launch appends a fresh file. Failures are ignored: logging must
+// never prevent the daemon from starting.
+func rotateDaemonLog(logPath string, maxBytes int64) {
+	if st, err := os.Stat(logPath); err == nil && st.Size() >= maxBytes {
+		_ = os.Remove(logPath + ".1")
+		_ = os.Rename(logPath, logPath+".1")
+	}
 }
 
 func findDaemonBinary() string {

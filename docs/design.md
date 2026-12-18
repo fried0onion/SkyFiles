@@ -303,11 +303,11 @@ notes:
 
 1. **Appearance** — System/Light/Dark segmented control, Glass/Solid
    transparency toggle, platform skin preview (dev only), reduced-motion note.
-2. **Video playback** — Auto (recommended) / Bundled MPV / Local transcode
+2. **Video playback** — Auto (recommended) / MPV (not yet available) / Local transcode
    segmented control with tooltip hints, per-OS detection summary, and copy
    stating playback stays inside SkyFiles and external player windows are
-   never launched by default. The MPV copy is explicitly conditional ("where
-   available" / "activates when the native host is available") because the
+   never launched by default. The MPV copy is explicitly conditional (labelled "not yet available"
+   with fallback wording) because the
    embedded host is not shipped yet.
 3. **Storage & cache** — data folder path card with Copy, cache limit,
    thumbnail limit, hot retention days, minimum free space, thumbnails toggle,

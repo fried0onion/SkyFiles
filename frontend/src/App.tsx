@@ -14,6 +14,7 @@ import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
 import { Toasts } from './components/Toasts';
 import { Toolbar } from './components/Toolbar';
+import { api } from './api';
 import { AppProvider, useApp } from './state/store';
 
 function BootSplash() {
@@ -85,6 +86,11 @@ function AppShell() {
 
   return (
     <>
+      {api.kind === 'mock' ? (
+        <div className="mock-mode-banner" role="status">
+          Demo mode — in-memory mock data only. Nothing is stored or uploaded; open the SkyFiles app for real clouds.
+        </div>
+      ) : null}
       <div className="desktop-backdrop" aria-hidden="true" />
       <div className="app-window" data-view={loc.view} data-searching={searchActive ? 'true' : 'false'}>
         <div className="window-bg" aria-hidden="true">

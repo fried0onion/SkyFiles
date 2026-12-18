@@ -237,13 +237,19 @@ Implemented in `internal/oauth` and `internal/daemon/server.go`:
   `<root>/tmp` with random suffix, fsync, chmod, rename to target; on Windows
   rename fallback removes the existing target first (small non-atomic window).
 - **Child process temp redirection:** `paths.ChildEnv` removes inherited temp
-  variables and `SKYFILES_HOME`, then sets `TMPDIR`, `TMP`, `TEMP` to
+  variables and `SKYFILES_HOME`, strips secret-looking variables (names
+  containing `SECRET`/`TOKEN`/`PASSWORD`/`CREDENTIAL`/`API_KEY`, `AWS_*` and
+  non-allowlisted `SKYFILES_*`) so they never reach ffmpeg/helper children,
+  then sets `TMPDIR`, `TMP`, `TEMP` to
   `<root>/tmp` and `SKYFILES_HOME` to `<root>`. `main.go` also sets
   `XDG_CACHE_HOME=<root>/cache` and `XDG_DATA_HOME=<root>` on Linux so WebKitGTK
   caches stay inside the root.
 - **Path safety:** unified paths are normalized; child names reject `/`, `\`,
-  NUL and `.`/`..`; local provider skips symlinks on listing and checks
-  `filepath.Rel` containment for every operation; S3/WebDAV/cloud paths use
+  NUL and `.`/`..`; local provider skips symlinks on listing and, for every
+  operation, resolves the longest existing path ancestor with
+  `filepath.EvalSymlinks` and checks containment inside the evaluated root,
+  so a symlink inside a local/NAS root cannot be used to read, write, or
+  delete files outside it (dangling symlinks are rejected); S3/WebDAV/cloud paths use
   segment escaping/encoding and reject path traversal segments. Local media
   paths are symlink-resolved and checked against the data root. Download
   destinations are intentionally user-chosen paths: the transfer manager
@@ -302,12 +308,16 @@ Implemented in `internal/oauth` and `internal/daemon/server.go`:
   (`shortcut`, `desktop-entry`, `login-item`, `startup`) call `os.Remove` on
   the recorded `location`; missing entries are ignored. Credential removal is
   a no-op hook because no credentials are stored in OS stores in this build.
-- Safety caveat: replay trusts the `location` paths recorded in
-  `config.json`. Because the manifest is local data writable by the same user
-  account, an attacker who can modify it could point a file-removal entry at an
-  arbitrary user-writable file (the same user can already delete their own
-  files). Hardening should validate recorded paths against expected per-OS
-  locations before removal in a future version.
+- Safety validation (implemented): before any removal, the data root itself
+  is validated — uninstall refuses filesystem roots, the home directory or
+  any ancestor of it, very shallow paths, and system directories, so a
+  misconfigured `SKYFILES_HOME` cannot aim `os.RemoveAll` at the whole home
+  or OS. File-based integration entries are likewise validated before
+  removal: only absolute paths to non-directory files with integration-like
+  names/locations (`.desktop`, `.lnk`, `.plist`, autostart/applications
+  directories, SkyFiles-named files) outside sensitive directories such as
+  `~/.ssh` may be removed; anything else is refused and reported as a
+  warning. Replay deletes nothing when validation fails.
 - Never touched: remote provider data (no provider delete calls during
   uninstall), user files outside the data root, shared drivers/components
   (WinFsp, macFUSE/FUSE-T, FUSE, WebView2, system runtimes), and data kept by
@@ -329,15 +339,28 @@ Implemented in `internal/oauth` and `internal/daemon/server.go`:
   signature with an embedded public key, verify asset SHA-256 hashes, stage
   downloads under `<root>/updates/`, and never update silently without user
   consent.
+- **Workflow/tool pinning (implemented):** all GitHub Actions are pinned to
+  full commit SHAs, the Go `task` CLI is pinned by version, top-level
+  workflow permissions are `contents: read` (write only on the publish
+  job), `appimagetool` downloads are verified against pinned SHA-256 hashes,
+  the johnvansickle ffmpeg tarball is verified against the publisher `.md5`,
+  and the BtbN Windows ffmpeg zip against the publisher `checksums.sha256`.
+  Caveats: `appimagetool` comes from a rolling "continuous" release, so its
+  pinned hashes must be refreshed when upstream rebuilds it (packaging
+  otherwise fails closed); the ffmpeg checks are publisher checksums from
+  the same origin as the binaries (integrity, not an independent trust
+  anchor), and bundled binaries are still not checksum-verified at runtime.
 - **Dependencies and vendored code:** Go modules are pinned in `go.mod`/
   `go.sum`, npm dependencies in `frontend/package-lock.json`, and cgofuse is
   vendored with a documented Linux soname fallback patch in
   `third_party/cgofuse/SKYFILES_PATCH.md`. No automated vulnerability scanning
   or dependency-update workflow is configured yet.
-- **Bundled media tools:** ffmpeg/ffprobe and MPV are not bundled in the
-  current build (see [media-playback.md](media-playback.md)); trust is placed
-  in the developer/user-supplied binaries on `PATH`/env/adjacent path. Planned
-  releases should bundle verified binaries with checksums and attribution.
+- **Bundled media tools:** release installers and dev archives place
+  ffmpeg/ffprobe beside the app best-effort, but the binaries are not yet
+  checksum-verified at runtime and MPV is not bundled (see
+  [media-playback.md](media-playback.md)); trust is still placed in the
+  resolved binary on env/sibling/`PATH`. Planned hardening bundles verified
+  binaries with checksums and attribution.
 
 ## 10. Known security gaps and hardening backlog
 
@@ -347,10 +370,10 @@ Implemented in `internal/oauth` and `internal/daemon/server.go`:
 | Plaintext local data | Cache blocks, thumbnails, staging, download parts/temporary files, config/favorites/recent are plaintext on disk | Rely on OS full-disk encryption and account permissions; optional encrypted cache/staging if required |
 | Update signing | `latest.json`/optional `.sig` produced, but no updater exists | Implement signed auto-updater with embedded public key, asset SHA-256 checks, staged `<root>/updates/` and user confirmation |
 | Release execution | Workflow unproven on GitHub runners; no code signing secrets in repo | Run dry-run releases, verify signed/notarized artifacts, add dependency/vulnerability scanning and reproducible builds where practical |
-| Media tool trust | ffmpeg/ffprobe resolved from env/adjacent/PATH; no checksum verification; no OS sandbox | Bundle verified binaries adjacent to the app, ignore env/PATH overrides in release builds, verify checksums/signatures, consider OS sandboxing for ffmpeg |
+| Media tool trust | Release/dev installers bundle ffmpeg best-effort (CI downloads now verified against publisher checksums / pinned tool hashes); no runtime checksum verification; tool resolution still honors env/adjacent/PATH; no OS sandbox | Bundle verified binaries adjacent to the app, ignore env/PATH overrides in release builds, verify checksums/signatures at runtime, consider OS sandboxing for ffmpeg |
 | Media tokens | Capability URLs in memory, 3 min idle/4 h max; no per-token revoke API | Add explicit revoke on player close/navigation and bind tokens to surface where possible; keep short lifetimes |
 | API error typing | `ErrIntegrity` maps to `internal`; settings validation errors map to `internal` | Add `integrity` and `invalid_request`/typed validation codes in `codeForError` and `APIError.Unwrap` |
-| Uninstall manifest trust | File removal trusts recorded `location` strings; production does not record entries yet | Validate manifest paths against expected per-OS allow-listed locations; wire autostart/integration recording only through validated helpers |
+| Uninstall manifest trust | Data root and integration locations are validated before removal (dangerous roots and non-integration/arbitrary paths refused); production does not record entries yet | Wire autostart/integration recording only through the validated helpers; consider per-OS allow-list directories |
 | Loopback HTTP | Plain HTTP on 127.0.0.1 with bearer token in discovery file; same-user access assumed trusted | Keep loopback-only; consider OS peer credential checks if multi-user threat model changes; avoid ever binding non-loopback |
 | Host validation | Accepts only `127.0.0.1`/`localhost`; IPv4 listener only | Document `localhost` DNS resolution behavior and keep strict Host/Origin checks; do not add CORS wildcard |
 | Frontend/WebView hardening | Wails embedded frontend; no formal CSP/WebView security audit; no remote content rendering; file names rendered via React text nodes; OAuth callback HTML escaped | Audit CSP/WebView settings per OS, review URL/open-with handling, avoid injecting remote HTML, add security regression tests |

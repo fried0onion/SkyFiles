@@ -247,8 +247,8 @@ const VIDEO_ENGINE_OPTIONS: {
   },
   {
     value: 'mpv',
-    label: 'Bundled MPV',
-    hint: 'Bundled MPV (native embedded engine when available) — stays inside the SkyFiles window.',
+    label: 'MPV (not yet available)',
+    hint: 'Native embedded MPV is not shipped yet; this currently uses the same in-app WebView/transcode fallback as Auto. Future MPV playback will stay inside the SkyFiles window.',
     icon: Film,
   },
   {
@@ -425,7 +425,7 @@ export function SettingsPage() {
           <SettingRow
             stack
             title="Video player engine"
-            desc="All playback happens inside SkyFiles. Auto uses OS/WebView hardware decode for compatible files and falls back to local ffmpeg transcode in-app. Bundled MPV uses the embedded native engine where available. SkyFiles never opens an external player."
+            desc="All playback happens inside SkyFiles. Auto uses OS/WebView hardware decode for compatible files and falls back to local ffmpeg transcode in-app. The embedded MPV engine is not bundled yet and will use the native engine where available once it ships. SkyFiles never opens an external player."
           >
             <div className="seg-control seg-control--full video-engine-seg" role="group" aria-label="Video player engine">
               {VIDEO_ENGINE_OPTIONS.map((opt) => {
@@ -459,7 +459,7 @@ export function SettingsPage() {
                     : 'Detected: GStreamer / WebKitGTK + VA-API hardware decode · local ffmpeg transcode ready.'}
               </strong>{' '}
               {settings.videoPlayerEngine === 'mpv'
-                ? 'Bundled MPV activates when the native host is available — playback stays inside this SkyFiles window.'
+                ? 'MPV is not bundled yet — this currently falls back to in-app WebView direct playback or local transcode; playback stays inside this SkyFiles window.'
                 : settings.videoPlayerEngine === 'transcode'
                   ? 'Every video plays through the local ffmpeg transcoder inside SkyFiles, even when WebView decode is available.'
                   : 'Compatible H.264/AAC files use the built-in OS/WebView decoder; other formats transcode locally in-app.'}{' '}
