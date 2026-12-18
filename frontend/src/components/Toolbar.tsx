@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { UploadFileMeta, ViewName } from '../api';
+import { api, type UploadFileMeta, type ViewName } from '../api';
 import { cx } from '../lib/cx';
 import { modKey } from '../lib/format';
 import { useApp } from '../state/store';
@@ -106,7 +106,9 @@ export function Toolbar() {
   const showPath = isFiles && !searchActive;
   const showFileActions = isFiles && !searchActive;
   const showViewToggle = isFiles || loc.view === 'favorites';
-  const showInspectorToggle = isFiles || loc.view === 'favorites';
+  // The inspector toggle is available in every view, matching the pane
+  // itself (see AppShell): it must not vanish on Recent/Mounts/Settings.
+  const showInspectorToggle = true;
 
   const writeBlockReason = !loc.accountId
     ? 'Open a cloud first — uploads land in the folder you are viewing.'
@@ -154,13 +156,23 @@ export function Toolbar() {
 
   return (
     <header className="toolbar" aria-label="Toolbar">
+      {/* Fake window controls are a browser-preview affordance only. In the
+          real desktop build the native frame already draws them (macOS
+          HiddenInset traffic lights; Windows/Linux titlebar captions), so
+          rendering our own copies stacked two sets of buttons. On macOS we
+          render an empty spacer instead, keeping toolbar content clear of
+          the native inset buttons. */}
       {skin === 'macos' ? (
-        <div className="traffic-lights" aria-hidden="true" title="Window controls are drawn by the native frame in the desktop build">
-          <span className="tl tl-close" />
-          <span className="tl tl-min" />
-          <span className="tl tl-zoom" />
-        </div>
-      ) : (
+        api.kind === 'mock' ? (
+          <div className="traffic-lights" aria-hidden="true" title="Window controls are drawn by the native frame in the desktop build">
+            <span className="tl tl-close" />
+            <span className="tl tl-min" />
+            <span className="tl tl-zoom" />
+          </div>
+        ) : (
+          <div className="traffic-lights-spacer" aria-hidden="true" />
+        )
+      ) : api.kind === 'mock' ? (
         <div className="caption-buttons" aria-label="Window controls (preview)">
           <button
             type="button"
@@ -189,7 +201,7 @@ export function Toolbar() {
             <X size={14} strokeWidth={1.6} />
           </button>
         </div>
-      )}
+      ) : null}
 
       <div className="toolbar-left">
         <div className="tb-nav">

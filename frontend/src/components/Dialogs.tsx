@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { unifiedPath, type RemoteFile } from '../api';
+import { api, unifiedPath, type RemoteFile } from '../api';
 import { cx } from '../lib/cx';
 import { kindOf } from '../lib/fileKind';
 import { errorMessage, useApp } from '../state/store';
@@ -461,6 +461,39 @@ export function Lightbox() {
   const closeRef = useRef(closeModal);
   closeRef.current = closeModal;
 
+  // Inline rendering for binary types that have no generated preview:
+  // fetch bounded real bytes (desktop daemon) and hand the viewer a blob
+  // URL — PDF document, full-res image, or audio player. In the browser
+  // demo the mock returns no bytes and we fall back to generated artwork.
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setBlobUrl(null);
+    if (!file) return;
+    const needBlob =
+      file.kind === 'pdf' || file.kind === 'audio' || (file.kind === 'image' && !file.thumbnailUrl);
+    if (!needBlob) return;
+    let url: string | null = null;
+    let cancelled = false;
+    void api
+      .readFileData({ accountId: file.accountId, path: file.path })
+      .then((res) => {
+        if (cancelled || !res.data) return;
+        const binary = atob(res.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes.buffer], {
+          type: res.mimeType || file.mimeType || 'application/octet-stream',
+        });
+        url = URL.createObjectURL(blob);
+        setBlobUrl(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
   useEffect(() => {
     if (!file) return;
     const onKey = (e: KeyboardEvent) => {
@@ -526,14 +559,35 @@ export function Lightbox() {
         <div className="lightbox-stage lightbox-stage--video">
           <VideoPlayer file={file} />
         </div>
+      ) : file.preview?.text ? (
+        <div className="lightbox-stage">
+          <pre className="lightbox-text">{file.preview.text}</pre>
+        </div>
+      ) : file.kind === 'pdf' && blobUrl ? (
+        <div className="lightbox-stage">
+          <iframe className="lightbox-pdf" src={blobUrl} title={file.name} />
+        </div>
+      ) : file.kind === 'audio' && blobUrl ? (
+        <div className="lightbox-stage">
+          <audio className="lightbox-audio" controls src={blobUrl} />
+        </div>
+      ) : file.kind === 'image' && blobUrl ? (
+        <div className="lightbox-stage">
+          <div className="lightbox-art">
+            <img src={blobUrl} alt={file.name} />
+          </div>
+        </div>
       ) : (
         <div className="lightbox-stage">
           <div className="lightbox-art">
             <Thumbnail file={file} />
           </div>
           <p className="lightbox-caption">
-            Full-screen preview. In the desktop app the original file loads from {file.accountName} on demand — this browser demo shows the
-            generated local artwork.
+            {api.kind === 'mock'
+              ? 'Full-screen preview. In the desktop app the original file loads from ' +
+                file.accountName +
+                ' on demand — this browser demo shows the generated local artwork.'
+              : 'Preview artwork is generated locally. Use Download to open the original file in your app.'}
           </p>
         </div>
       )}

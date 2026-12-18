@@ -38,7 +38,6 @@ function AppShell() {
     loc,
     searchActive,
     inspectorOpen,
-    inspectorTab,
     modal,
     paletteOpen,
     contextMenu,
@@ -79,10 +78,19 @@ function AppShell() {
     return () => window.removeEventListener('keydown', fn);
   }, []);
 
+  // Expose the active backend (`mock` preview vs real `wails` desktop) so
+  // CSS can reserve space only for the controls each environment draws.
+  useEffect(() => {
+    document.documentElement.dataset.backend = api.kind;
+  }, []);
+
   if (!booted) return <BootSplash />;
 
-  const inspectorView = loc.view === 'files' || loc.view === 'favorites';
-  const showInspector = inspectorOpen && (inspectorView || inspectorTab === 'transfers');
+  // The inspector (Details/Activity/Transfers) respects only its own
+  // open/closed state, in every view. Gating it per-view made the pane
+  // vanish on navigation (Recent, Mounts, Settings) even though
+  // inspectorOpen never changed.
+  const showInspector = inspectorOpen;
 
   return (
     <>

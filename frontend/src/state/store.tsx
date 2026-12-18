@@ -731,14 +731,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
     const key = fileKey(file);
-    const isVideo = file.preview?.art === 'video';
+    // Double-click opens the in-app viewer for every file: video player,
+    // image lightbox, text/code reader, inline PDF/audio, or the generic
+    // preview with download for everything else. Previously only video
+    // opened anything and every other file just selected itself.
     setSelectedKeys([key]);
     setInspectorOpen(true);
     setInspectorTab('details');
     setContextMenu(null);
-    if (isVideo) setModal({ type: 'lightbox', file });
+    setModal({ type: 'lightbox', file });
     void api
-      .recordRecent({ accountId: file.accountId, path: file.path, action: isVideo ? 'opened' : 'previewed' })
+      .recordRecent({ accountId: file.accountId, path: file.path, action: 'opened' })
       .then(() => api.listRecent())
       .then(setRecent)
       .catch(() => undefined);
@@ -900,11 +903,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const res = await api.openFile({ accountId: file.accountId, path: file.path, mode });
       await refreshAll();
-      pushToast(
-        mode === 'edit' ? 'success' : 'info',
-        mode === 'edit' ? 'Editing in SkyFiles' : 'Opening file',
-        res.message ?? undefined,
-      );
+      if (mode === 'open') {
+        // "Open" must actually open something: show the in-app viewer
+        // instead of only toasting that the file was opened elsewhere.
+        setModal({ type: 'lightbox', file });
+        return;
+      }
+      pushToast('success', 'Editing in SkyFiles', res.message ?? undefined);
     } catch (err) {
       toastError(err, mode === 'edit' ? 'Editing unavailable' : 'Couldn’t open file');
     }

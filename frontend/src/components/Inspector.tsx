@@ -31,28 +31,44 @@ import { TransfersPanel } from './TransfersPanel';
 
 function PreviewBlock({ file }: { file: RemoteFile }) {
   const { openLightbox } = useApp();
-  const art = file.preview?.art ?? 'none';
+  // Fall back to kind-based art when the backend preview art is unset, so
+  // images/videos/text remain clickable even if enrichment didn't run.
+  const declared = file.preview?.art;
+  const kindArt =
+    file.kind === 'image'
+      ? 'image'
+      : file.kind === 'video'
+        ? 'video'
+        : file.kind === 'text'
+          ? 'text'
+          : file.kind === 'code'
+            ? 'code'
+            : null;
+  const art = declared && declared !== 'none' ? declared : (kindArt ?? declared ?? 'none');
   const isImage = art === 'image';
   const isVideo = art === 'video';
   const duration = file.preview?.duration;
 
+  const isText = art === 'text' || art === 'code';
   const note = file.isDir
     ? `Folder preview${file.preview?.summary ? ` · ${file.preview.summary}` : ''}`
     : isImage
       ? 'Local 720p thumbnail · click to open full screen'
       : isVideo
         ? `Poster frame${duration ? ` · ${duration}` : ''} · plays in the in-app player`
-        : 'Local 720p thumbnail · generated on this device only';
+        : isText
+          ? 'Click to open the file content'
+          : 'Local 720p thumbnail · generated on this device only';
 
-  if (isImage || isVideo) {
+  if (isImage || isVideo || isText) {
     return (
       <>
         <button
           type="button"
           className={cx('insp-preview', 'insp-preview--interactive', isVideo && 'is-video')}
           onClick={() => openLightbox(file)}
-          title={isImage ? 'Open full screen' : 'Play video in SkyFiles'}
-          aria-label={isImage ? `Open ${file.name} full screen` : `Play ${file.name}`}
+          title={isVideo ? 'Play video in SkyFiles' : isText ? `Open ${file.name}` : 'Open full screen'}
+          aria-label={isVideo ? `Play ${file.name}` : `Open ${file.name}`}
         >
           <Thumbnail file={file} />
           {isVideo ? (
@@ -61,7 +77,7 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
             </span>
           ) : (
             <span className="preview-chip">
-              <Maximize2 size={11.5} /> Full screen
+              <Maximize2 size={11.5} /> {isText ? 'Open' : 'Full screen'}
             </span>
           )}
         </button>

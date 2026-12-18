@@ -48,6 +48,34 @@ Semantic Versioning. Author/maintainer: fried0onion.
   of implying a bundled engine, and browser mock mode shows a clear
   "Demo mode" banner.
 
+### Fixed
+
+- Files actually open now, of every type: double-clicking any file opens
+  the in-app viewer — video player, image lightbox, text/code reader with
+  real content, inline PDF/audio rendering from bounded file bytes, or a
+  generic preview with Download for everything else. The Open actions
+  (context menu / inspector) open the same viewer instead of only showing
+  an "opening" toast. Previously only video opened anything, other types
+  merely selected themselves, and Open just recorded a recent entry.
+- Inspector pane no longer vanishes on navigation: it was gated to the
+  Files/Favorites views (and the toolbar toggle button likewise), so going
+  to Recent, Mounts, or Settings hid it although its open state never
+  changed. The pane and its toggle now follow only their own open state in
+  every view. The activity bar now toggles the Transfers pane closed on a
+  second click instead of only ever opening it.
+
+- Duplicate window controls in real desktop builds: the frontend drew fake
+  macOS traffic lights (and Windows/Linux caption buttons) on top of the
+  native frame buttons (macOS HiddenInset titlebar / OS titlebar). Fake
+  controls now render only in the browser mock preview; real builds show
+  just the native buttons (macOS reserves an empty spacer so toolbar
+  content clears the inset traffic lights), and the toolbar's reserved
+  caption-button padding is dropped in real builds. macOS pane geometry is
+  now uniform: sidebar, main, and inspector panes share the same 10px inset
+  and panel radius on every corner, so their tops and bottoms line up
+  (previously the sidebar was a flush square slab and the workspace was
+  inset only on the right/bottom).
+
 ### Added
 
 - Release packaging now ships native installers for normal builds: Linux `.deb`

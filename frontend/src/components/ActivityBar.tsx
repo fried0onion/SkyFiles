@@ -21,7 +21,7 @@ function progressPct(t: TransferRecord): number {
 }
 
 export function ActivityBar() {
-  const { transfers, transferSummary, inspectorOpen, inspectorTab, openTransfersPanel } = useApp();
+  const { transfers, transferSummary, inspectorOpen, inspectorTab, openTransfersPanel, setInspectorOpen } = useApp();
 
   const active = transfers
     .filter(isActive)
@@ -48,6 +48,18 @@ export function ActivityBar() {
 
   const panelOpen = inspectorOpen && inspectorTab === 'transfers';
 
+  // The bar is a toggle: clicking it opens the Transfers pane, and clicking
+  // again (while that pane is showing) closes the inspector. Previously it
+  // called openTransfersPanel unconditionally, so the pane could never be
+  // collapsed from the bar.
+  const handleClick = (): void => {
+    if (panelOpen) {
+      setInspectorOpen(false);
+    } else {
+      openTransfersPanel();
+    }
+  };
+
   return (
     <button
       type="button"
@@ -56,10 +68,10 @@ export function ActivityBar() {
         activeCount > 0 && 'is-busy',
         panelOpen && 'is-open',
       )}
-      onClick={openTransfersPanel}
-      aria-label={`${statusLabel}. Open Transfers panel.`}
+      onClick={handleClick}
+      aria-label={panelOpen ? `${statusLabel}. Close Transfers panel.` : `${statusLabel}. Open Transfers panel.`}
       aria-expanded={panelOpen}
-      title={panelOpen ? 'Transfers panel is open' : 'Open Transfers panel'}
+      title={panelOpen ? 'Close Transfers panel' : 'Open Transfers panel'}
     >
       <span className="activity-summary">
         <span

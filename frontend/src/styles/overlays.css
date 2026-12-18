@@ -1575,6 +1575,47 @@
   box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 
+/* Actual file content for text/code previews (populated from files.read
+   by the desktop adapter; mock files carry their seeded text). */
+.lightbox-text {
+  width: min(1080px, 92vw, calc((100vh - 180px) * 16 / 9));
+  max-height: 100%;
+  overflow: auto;
+  margin: 0;
+  padding: 22px 26px;
+  border-radius: 18px;
+  background: #0b1424;
+  color: rgba(226, 238, 255, 0.92);
+  box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
+
+.lightbox-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.lightbox-pdf {
+  width: min(1080px, 92vw, calc((100vh - 180px) * 16 / 9));
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.82);
+}
+
+.lightbox-audio {
+  width: min(640px, 92vw);
+}
+
 .lightbox-caption {
   max-width: 660px;
   font-size: 12px;
