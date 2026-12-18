@@ -503,9 +503,12 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            # Chocolatey's PATH update only applies to new sessions; refresh
-            # this session's PATH from the registry before resolving again.
-            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+            # Chocolatey's PATH update only applies to new sessions; append
+            # the registry PATH to this session's PATH before resolving
+            # again. Append — do not replace: earlier steps added entries
+            # (e.g. the wails3 bin dir via $GITHUB_PATH) that are not in the
+            # registry PATH and would be lost, breaking later commands.
+            $env:Path += ";" + [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
           }
           $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
           $makensisPath = if ($makensisCmd) { $makensisCmd.Source } else { "C:\Program Files (x86)\NSIS\makensis.exe" }
