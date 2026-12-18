@@ -117,7 +117,8 @@ func TestDaemonEndToEndWithWebDAVMount(t *testing.T) {
 	// ffmpeg on PATH (the Linux CI job installs it; Windows/macOS core CI
 	// jobs do not), so skip just this section when it is unavailable
 	// instead of failing the whole end-to-end test.
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	_, ffmpegErr := exec.LookPath("ffmpeg")
+	if ffmpegErr != nil {
 		t.Log("ffmpeg not available; skipping thumbnail assertions")
 	} else {
 		var thumb struct {
@@ -255,7 +256,9 @@ func TestDaemonEndToEndWithWebDAVMount(t *testing.T) {
 	}
 	var stats model.CacheStats
 	env.call(t, "cache.stats", nil, &stats)
-	if stats.PinnedCount != 1 || stats.PinnedBytes <= 0 || stats.ThumbnailCount < 1 {
+	// ThumbnailCount is only expected when ffmpeg generated the thumbnail
+	// above; without ffmpeg there can be no cached thumbnails.
+	if stats.PinnedCount != 1 || stats.PinnedBytes <= 0 || (ffmpegErr == nil && stats.ThumbnailCount < 1) {
 		t.Fatalf("cache stats = %+v", stats)
 	}
 

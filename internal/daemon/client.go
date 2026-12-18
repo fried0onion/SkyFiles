@@ -225,11 +225,13 @@ func findDaemonBinary() string {
 	return ""
 }
 
-// Stop asks the daemon to shut down and waits until it stops responding. It is
-// a no-op when no daemon is running and returns once discovery fails or ctx
-// expires.
+// Stop asks the daemon to shut down and waits until it stops responding
+// *and the process has exited*. Waiting only for discovery to disappear
+// races the child's final writes (atomic config/activity saves) and its
+// exit, which on Windows also leaves daemon.log locked. It is a no-op when
+// no daemon is running.
 func Stop(ctx context.Context, layout paths.Layout) error {
-	client, _, err := Discover(layout)
+	client, info, err := Discover(layout)
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
 			return nil
@@ -245,7 +247,7 @@ func Stop(ctx context.Context, layout paths.Layout) error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, _, err := Discover(layout); err != nil {
-			return nil
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -253,5 +255,23 @@ func Stop(ctx context.Context, layout paths.Layout) error {
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("daemon did not stop in time")
+	if time.Now().After(deadline) {
+		return fmt.Errorf("daemon did not stop in time")
+	}
+	// Discovery is gone; now wait for the process itself to exit so no
+	// final writes race the caller (e.g. TempDir cleanup in tests, or
+	// uninstall's RemoveAll of the data root). Skip when the server runs
+	// in this process (its Stop is synchronous and discovery loss already
+	// proves completion).
+	for info.PID != os.Getpid() && processAlive(info.PID) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("daemon process %d did not exit in time", info.PID)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
 }
