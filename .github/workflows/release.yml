@@ -230,7 +230,11 @@ jobs:
           rm -f bin/skyfiles.deb
           wails3 tool package -name "skyfiles" -format deb -config "$RUNNER_TEMP/nfpm-skyfiles.yaml" -out "$PWD/bin"
           test -f bin/skyfiles.deb
-          dpkg-deb -c bin/skyfiles.deb | grep -q 'usr/local/bin/skyfilesd'
+          # List to a file before grepping: `dpkg-deb -c … | grep -q …` exits
+          # on the first match, SIGPIPEs dpkg-deb/tar ("tar: stdout: write
+          # error"), and pipefail turns that into a job failure.
+          dpkg-deb -c bin/skyfiles.deb > "$RUNNER_TEMP/deb-contents.txt"
+          grep -q 'usr/local/bin/skyfilesd' "$RUNNER_TEMP/deb-contents.txt"
           cp bin/skyfiles.deb "dist/SkyFiles-${VERSION}-linux-${ARCH}.deb"
 
           # --- AppImage ---
@@ -344,6 +348,9 @@ jobs:
     runs-on: windows-latest
     env:
       EXTRA_TAGS: "skyfuse"
+      # cgofuse includes <fuse_common.h> from the WinFsp SDK (see the
+      # cgo directive comment in third_party/cgofuse/fuse/host_cgo.go).
+      CPATH: 'C:\Program Files (x86)\WinFsp\inc\fuse'
       WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
@@ -391,6 +398,20 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      # The skyfuse build compiles cgofuse, which needs the WinFsp SDK
+      # headers (fuse_common.h) — without this the daemon build fails with
+      # "fuse_common.h: No such file or directory" on windows-latest.
+      - name: Install WinFsp SDK
+        shell: pwsh
+        run: |
+          choco install winfsp -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $header = "C:\Program Files (x86)\WinFsp\inc\fuse\fuse_common.h"
+          if (-not (Test-Path $header)) {
+            Write-Error "WinFsp SDK header not found at $header"
+            exit 1
+          }
 
       # Best-effort static ffmpeg/ffprobe (BtbN Windows build) for the NSIS
       # installer. Never fails the job; the app works without ffmpeg (media
