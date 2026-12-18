@@ -248,7 +248,9 @@ jobs:
             -desktopfile "$PWD/build/linux/skyfiles.desktop" \
             -outputdir "$PWD/bin" \
             -builddir "$PWD/build/linux/appimage/build"
-          APPIMAGE=$(find bin -maxdepth 1 -name '*.AppImage' -type f | head -n 1 || true)
+          # Absolute path: the extract step below cd's into EXTRACT_DIR, so a
+          # relative bin/… path would not resolve there (exit 127).
+          APPIMAGE=$(find "$PWD/bin" -maxdepth 1 -name '*.AppImage' -type f | head -n 1 || true)
           if [ -z "$APPIMAGE" ]; then
             echo "No AppImage was produced" >&2
             exit 1
@@ -268,6 +270,9 @@ jobs:
               chmod +x "$APPDIR/usr/bin/$tool"
             fi
           done
+          # AppImage extraction creates 0700 directories; appimagetool
+          # refuses to package those (exit 1). Normalize permissions first.
+          chmod -R a+rX "$APPDIR"
           APPIMAGE_ARCH=$([ "$ARCH" = "amd64" ] && echo "x86_64" || echo "aarch64")
           TOOL="$RUNNER_TEMP/appimagetool-${APPIMAGE_ARCH}.AppImage"
           curl -fsSL --retry 3 --retry-delay 5 -o "$TOOL" \
@@ -497,12 +502,22 @@ jobs:
         run: |
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Chocolatey's PATH update only applies to new sessions; refresh
+            # this session's PATH from the registry before resolving again.
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+          }
+          $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+          $makensisPath = if ($makensisCmd) { $makensisCmd.Source } else { "C:\Program Files (x86)\NSIS\makensis.exe" }
+          if (-not (Test-Path $makensisPath)) {
+            Write-Error "makensis not found (looked on PATH and at $makensisPath)"
+            exit 1
           }
           wails3 generate webview2bootstrapper -dir "build/windows/nsis"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location build/windows/nsis
           try {
-            makensis "-DARG_WAILS_AMD64_BINARY=$env:GITHUB_WORKSPACE\bin\skyfiles.exe" project.nsi
+            & $makensisPath "-DARG_WAILS_AMD64_BINARY=$env:GITHUB_WORKSPACE\bin\skyfiles.exe" project.nsi
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Pop-Location
