@@ -946,6 +946,16 @@ _This is sample content created by the browser demo. No data left this tab._
     return { fileName: file.name, size: file.size, simulated: true };
   }
 
+  async readFileData(req: FileRef): Promise<{ data: string; mimeType: string; size: number }> {
+    await latency(60, 120);
+    const acc = this.account(req.accountId);
+    const file = this.find(acc.id, req.path);
+    if (file.isDir) throw new ApiError('validation', 'Folders have no file data.');
+    // The mock carries metadata only; the viewer falls back to generated
+    // artwork for binary types (real bytes exist only in the desktop app).
+    return { data: '', mimeType: file.mimeType || 'application/octet-stream', size: file.size };
+  }
+
   async openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult> {
     await latency(100, 180);
     const acc = this.account(req.accountId);

@@ -937,6 +937,26 @@ export function createWailsApi(): SkyApi {
       return { fileName: res.name || baseName(req.path), size: res.size ?? bytes.length, simulated: false };
     },
 
+    async readFileData(req: FileRef): Promise<{ data: string; mimeType: string; size: number }> {
+      await ensureBooted();
+      const acc = accountById(req.accountId);
+      const unified = stuck(acc, req.path);
+      const st = await statFrontend(acc.id, req.path).catch(() => null);
+      const size = st?.size ?? 0;
+      const length = size > 0 ? Math.min(size, 4 * MB) : 4 * MB;
+      const res = await rpc<{ data: string; length: number }>('files.read', {
+        path: unified,
+        offset: 0,
+        length,
+        sessionId,
+      });
+      return {
+        data: res.data,
+        mimeType: st?.mimeType || 'application/octet-stream',
+        size: size || res.length,
+      };
+    },
+
     async openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult> {
       await ensureBooted();
       const acc = accountById(req.accountId);

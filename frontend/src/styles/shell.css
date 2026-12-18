@@ -9,7 +9,10 @@
 
 :root[data-platform="macos"] {
   --workspace-gap: 10px;
-  --workspace-pad: 0px 10px 10px 0px;
+  /* Uniform inset on every side: the floating panes (sidebar, main,
+     inspector) then share one aligned rectangle — matching tops/bottoms
+     and 10px wallpaper gaps between and around them. */
+  --workspace-pad: 10px;
 }
 
 .app-window {
@@ -138,7 +141,14 @@
 }
 
 :root[data-platform="macos"] .sidebar {
+  /* Same floating-card geometry as the main/inspector panes: a 10px inset
+     on the top/left/bottom (matching the workspace padding) and the same
+     panel radius + border on every corner, so all three panes line up. */
+  margin: 10px 0 10px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-panel);
   box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.14);
+  overflow: hidden;
 }
 
 .brand-row {
@@ -706,6 +716,20 @@
   display: flex;
 }
 
+/* Real desktop build on macOS: the native HiddenInset traffic lights are
+   drawn by the OS at the top-left; reserve their footprint (and nothing
+   else) so toolbar content starts clear of the real buttons. */
+.traffic-lights-spacer {
+  display: none;
+}
+
+:root[data-platform="macos"] .traffic-lights-spacer {
+  display: block;
+  width: 64px;
+  height: 1px;
+  flex-shrink: 0;
+}
+
 .tl {
   width: 12px;
   height: 12px;
@@ -735,9 +759,17 @@
   z-index: 6;
 }
 
-:root[data-platform="windows"] .caption-buttons,
-:root[data-platform="linux"] .caption-buttons {
+/* Fake caption buttons exist only in the browser mock preview; the real
+   desktop build gets native captions from the OS titlebar. */
+:root[data-backend="mock"][data-platform="windows"] .caption-buttons,
+:root[data-backend="mock"][data-platform="linux"] .caption-buttons {
   display: flex;
+}
+
+/* The toolbar's 140px right padding reserves room for those fake caption
+   buttons; in the real build no such reservation is needed. */
+:root[data-backend="wails"] .toolbar {
+  padding-right: 16px;
 }
 
 .caption-btn {
@@ -1088,7 +1120,9 @@
    dev server / ?mock=1) instead of the real SkyFiles Engine. */
 .mock-mode-banner {
   position: fixed;
-  top: 10px;
+  /* Bottom-centre, clear of both the toolbar (top) and the activity bar:
+     a top banner overlapped the search field and window controls. */
+  bottom: 52px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 9999;

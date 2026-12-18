@@ -364,6 +364,13 @@ export interface DownloadResult {
   simulated: boolean;
 }
 
+export interface FileDataResult {
+  /** Base64-encoded file bytes (bounded read); empty in the browser demo. */
+  data: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface OpenResult {
   ok: boolean;
   /** Toast-worthy hint from the host, e.g. which native player was used. */
@@ -431,6 +438,8 @@ export interface SkyApi {
   setPinned(req: FileFlagRequest): Promise<RemoteFile>;
   setFavorite(req: FileFlagRequest): Promise<RemoteFile>;
   downloadFile(req: FileRef): Promise<DownloadResult>;
+  /** Bounded inline read (≤4 MiB) used to render PDF/image/audio in-app. */
+  readFileData(req: FileRef): Promise<FileDataResult>;
   openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult>;
   /** Records a recent entry for a file action performed by the UI. */
   recordRecent(req: FileRef & { action: string }): Promise<void>;
