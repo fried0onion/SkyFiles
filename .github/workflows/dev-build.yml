@@ -16,7 +16,10 @@ name: Dev Builds
 on:
   workflow_dispatch:
   push:
-    branches: [dev-01, main]
+    # Only stable/main pushes auto-publish rolling dev builds. Development
+    # happens on dev-01; run this workflow manually from Actions to test a
+    # dev-01 build without refreshing the prerelease on every push.
+    branches: [main]
   # No pull_request trigger: these are heavy multi-platform GUI builds.
 
 concurrency:

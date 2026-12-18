@@ -23,8 +23,10 @@ assemblies remain the job of `.github/workflows/release.yml` (tag-triggered).
 
 ## Running the workflow
 
-The workflow runs automatically on every push to `dev-01` or `main`. It does
-**not** run on pull requests (three platform GUI builds are heavy).
+The workflow runs automatically only on pushes to `main` (the stable branch).
+It does **not** run on pushes to `dev-01` or on pull requests (three platform
+GUI builds are heavy); development branches can still be built on demand via
+**Run workflow**.
 
 To run it on demand:
 
@@ -212,7 +214,8 @@ attach `logs/debug.log` (plus `logs/daemon.log`) from the data root above.
 - `.github/workflows/ci.yml` runs tests and compile checks. It does not
   produce downloadable app artifacts.
 - `.github/workflows/dev-build.yml` (this document) produces the unsigned
-  14-day artifacts described above, on push to `dev-01`/`main` or manually.
+  14-day artifacts described above on push to `main` or manually via
+  **Run workflow** (select `dev-01` there to test in-development changes).
 - `.github/workflows/release.yml` is the signed release pipeline
   (tag/manual with version), publishing installers/packages and update
   metadata to a GitHub Release. Dev artifacts are never published as releases
