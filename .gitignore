@@ -1,0 +1,67 @@
+# Wails / Task caches and build outputs
+.task/
+.wails/
+bin/
+*.syso
+*.test
+*.out
+coverage.out
+coverage.html
+coverage/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/bindings/
+npm-debug.log*
+yarn-error.log*
+
+# Packaging / release artifacts
+dist/
+*.app/
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.pkg.tar.*
+*.msi
+*.msix
+*.exe
+build/linux/appimage/build/
+build/linux/appimage/*.AppDir/
+build/linux/appimage/*.AppImage
+build/linux/appimage/linuxdeploy*
+build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+build/windows/nsis/*.exe
+build/ios/xcode/
+build/ios/DerivedData/
+build/android/.gradle/
+build/android/app/build/
+build/android/local.properties
+
+# Local screenshots in progress / temp files
+docs/screenshots/*.tmp
+docs/screenshots/*.part
+docs/screenshots/.DS_Store
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local environment / secrets
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*.key
+
+# Python helper caches
+__pycache__/
+*.pyc

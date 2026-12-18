@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SkyFiles
+Exec=skyfiles
+Icon=skyfiles
+Categories=Utility;FileManager;
+Comment=Every cloud, one sky — unified cloud files and mounts
+Terminal=false
+Keywords=cloud;files;mount;fuse;webdav;
+Version=1.0
+StartupNotify=false
