@@ -57,12 +57,15 @@ Flipping the dev controls also updates `?platform=…&theme=…` via `history.re
 
 ## What's in the demo
 
-- **Sidebar**: All files, Favorites, Recent, Mounts; connected clouds with provider glyphs and mount badges; Add cloud; Mount all; Settings; cache mini-meter; dev Preview panel.
+- **Sidebar**: All files, Favorites, Recent, Mounts, Transfers; connected clouds with provider glyphs and mount badges; Add cloud; Mount all; Settings; cache mini-meter; dev Preview panel.
+- **Activity bar**: bottom-of-window live transfer summary with stacked active progress lines, aggregate upload/download bandwidth and a shortcut to the inspector Transfers tab.
+- **Transfers inspector tab**: per-file active uploads/downloads (progress, speed, ETA, protocol, resumed/paused badges) plus persistent history with verification method, SHA-256 prefix, failure details, filters and clear history.
 - **Files**: unified root with cloud cards, folder browsing (grid + list), breadcrumbs, sort (Name / Size / Modified / Kind), multi-select with ⌘/Ctrl-click and a selection bar, right-click context menu, drag-and-drop upload, simulated uploads, rename, delete, new folder, pin offline, favorites, copy path.
 - **Lock leases**: `product-demo.mp4` is *Opened in mounted drive — read only*; `Brand Guidelines.pdf` is *Editing in SkyFiles*. Locked items (and their folder) pause editing, renaming, deleting, uploads and new folders, with a banner explaining why.
-- **Inspector**: local 720p preview, Details / Activity tabs, metadata, lock banner, Open / Edit / Download / Pin / Copy path, multi-select summary, full-screen lightbox for images.
+- **Inspector**: local 720p preview, Details / Activity / Transfers tabs, metadata, lock banner, Play / Open / Edit / Download / Pin / Copy path, multi-select summary, full-screen lightbox for images and an in-app video player modal.
 - **Mounts**: active FUSE / WebDAV cards with live status, copy/open location, credentials for WebDAV, unmount, empty state, and the tray/`skyfilesd` explainer. New mount dialog picks a sensible scope, auto/FUSE/WebDAV mode and computed target, and blocks duplicate scopes.
-- **Settings**: Appearance (theme, transparency, dev platform preview), Storage & Cache (usage breakdown, limits, retention, thumbnails toggle, clear thumbnails / cached files / all), Mounting (base path, start at login, tray mode), About (version, data folder, author) and Danger zone with a destructive confirmation (removes cache, accounts, credentials, mounts, settings; leaves WinFsp/macFUSE and cloud files untouched).
+- **Video playback**: in-app player with custom controls; Auto uses OS/WebView direct playback for compatible files and falls back to bundled ffmpeg in-app streaming transcode for unsupported codecs/containers. Settings exposes the video player engine selector; external players are never opened automatically (Open with default app remains an optional context-menu convenience).
+- **Settings**: Appearance (theme, transparency, dev platform preview, video player engine), Storage & Cache (usage breakdown, limits, retention, thumbnails toggle, clear thumbnails / cached files / all), Mounting (base path, start at login, tray mode), About (version, data folder, author) and Danger zone with a destructive confirmation (removes cache, accounts, credentials, mounts, settings; leaves WinFsp/macFUSE and cloud files untouched).
 - **Add Cloud**: two-step wizard for Google Drive, Dropbox, OneDrive, Amazon S3 & compatible, WebDAV / Nextcloud, Local or NAS folder, and Demo cloud, with fields rendered from `ProviderSpec.fields`. The mock keeps secrets only in tab memory.
 - **Command palette** (`⌘K` / `Ctrl K`): quick actions, clouds, favorites and live file search; arrow keys, Enter, Esc. `⌘F` / `Ctrl F` focuses the toolbar search.
 
@@ -73,7 +76,7 @@ Deep links used for automation/screenshots are parsed once on boot in `src/state
 ```
 src/
   api.ts                 Model + RPC types, SkyApi interface, selectApi()/api, path helpers
-  wails.ts               Desktop adapter slot (bridges SkyApi → Wails AppService.Call)
+  wails.ts               Real desktop adapter (SkyApi → Wails AppService.Call JSON envelopes, chunked resumable uploads, media.info enrichment, transfer polling)
   mock/
     data.ts              Seed accounts, files, mounts, recents, cache stats, provider specs
     mockApi.ts           Stateful in-memory SkyApi implementation (MockSkyApi)

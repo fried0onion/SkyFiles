@@ -2,14 +2,17 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Check,
+  Clapperboard,
   Copy,
   Database,
+  Film,
   Folder,
   HardDrive,
   HardDriveDownload,
   Info,
   Loader2,
   Monitor,
+  MonitorPlay,
   Moon,
   Palette,
   RefreshCw,
@@ -17,7 +20,7 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import type { Skin, ThemeMode, ViewName } from '../api';
+import type { Settings, Skin, ThemeMode, ViewName } from '../api';
 import { cx } from '../lib/cx';
 import { formatBytes, formatDateTime, pluralize } from '../lib/format';
 import { SKIN_DESCRIPTION, SKIN_LABEL } from '../lib/platform';
@@ -230,6 +233,32 @@ const SKIN_OPTIONS: { value: Skin; label: string }[] = [
   { value: 'linux', label: 'Linux' },
 ];
 
+const VIDEO_ENGINE_OPTIONS: {
+  value: Settings['videoPlayerEngine'];
+  label: string;
+  hint: string;
+  icon: typeof MonitorPlay;
+}[] = [
+  {
+    value: 'auto',
+    label: 'Auto',
+    hint: 'Auto (OS/WebView + in-app fallback) — hardware decode for compatible files, local ffmpeg transcode otherwise.',
+    icon: MonitorPlay,
+  },
+  {
+    value: 'mpv',
+    label: 'Bundled MPV',
+    hint: 'Bundled MPV (native embedded engine when available) — stays inside the SkyFiles window.',
+    icon: Film,
+  },
+  {
+    value: 'transcode',
+    label: 'Local transcode',
+    hint: 'Local transcode — always play through the in-app ffmpeg transcoder.',
+    icon: Clapperboard,
+  },
+];
+
 const USAGE_ROWS: { key: string; label: string; color: string }[] = [
   { key: 'pinned', label: 'Pinned offline', color: 'var(--seg-pinned)' },
   { key: 'hot', label: 'Hot cache', color: 'var(--seg-hot)' },
@@ -383,6 +412,58 @@ export function SettingsPage() {
                 </>
               ) : null}
               Animations and transitions are reduced automatically when your system asks for less motion.
+            </p>
+          </div>
+        </SectionCard>
+
+        {/* ---------------- Video playback ---------------- */}
+        <SectionCard
+          icon={<MonitorPlay size={17} />}
+          title="Video playback"
+          desc="In-app video player engine and automatic fallback for compatible files."
+        >
+          <SettingRow
+            stack
+            title="Video player engine"
+            desc="All playback happens inside SkyFiles. Auto uses OS/WebView hardware decode for compatible files and falls back to local ffmpeg transcode in-app. Bundled MPV uses the embedded native engine where available. SkyFiles never opens an external player."
+          >
+            <div className="seg-control seg-control--full video-engine-seg" role="group" aria-label="Video player engine">
+              {VIDEO_ENGINE_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = settings.videoPlayerEngine === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={cx('seg-btn', active && 'is-active')}
+                    aria-pressed={active}
+                    title={opt.hint}
+                    onClick={() => void setSetting({ videoPlayerEngine: opt.value })}
+                  >
+                    <Icon size={14} />
+                    <span>{opt.label}</span>
+                    {opt.value === 'auto' ? <span className="seg-reco">Recommended</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </SettingRow>
+          <div className="settings-note">
+            <MonitorPlay size={15} />
+            <p>
+              <strong>
+                {skin === 'macos'
+                  ? 'Detected: AVFoundation + WebKit hardware decode (VideoToolbox) · local ffmpeg transcode ready.'
+                  : skin === 'windows'
+                    ? 'Detected: Media Foundation + WebView2 hardware decode · local ffmpeg transcode ready.'
+                    : 'Detected: GStreamer / WebKitGTK + VA-API hardware decode · local ffmpeg transcode ready.'}
+              </strong>{' '}
+              {settings.videoPlayerEngine === 'mpv'
+                ? 'Bundled MPV activates when the native host is available — playback stays inside this SkyFiles window.'
+                : settings.videoPlayerEngine === 'transcode'
+                  ? 'Every video plays through the local ffmpeg transcoder inside SkyFiles, even when WebView decode is available.'
+                  : 'Compatible H.264/AAC files use the built-in OS/WebView decoder; other formats transcode locally in-app.'}{' '}
+              External player windows are never launched by default.
             </p>
           </div>
         </SectionCard>

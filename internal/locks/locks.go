@@ -22,19 +22,34 @@ const defaultTTL = 15 * time.Minute
 
 // Lease is one active read or write lease on a unified VFS path.
 type Lease struct {
-	ID         string
-	AccountID  string
-	Path       string // unified VFS path like /Drive/Docs/a.txt
-	Mode       string // "read" | "write"
-	Surface    string
-	SessionID  string
-	Owner      string
-	Version    string
+	// ID is the unique lease identifier returned to holders.
+	ID string
+	// AccountID identifies the account that owns the leased path.
+	AccountID string
+	// Path is the normalized unified VFS path like /Drive/Docs/a.txt.
+	Path string
+	// Mode is either "read" or "write".
+	Mode string
+	// Surface identifies the client surface that acquired the lease (ui, webdav, fuse, cli, media).
+	Surface string
+	// SessionID groups leases owned by one client session.
+	SessionID string
+	// Owner is a human-readable holder label shown in lock conflict errors.
+	Owner string
+	// Version is the remote version observed when the lease was acquired.
+	Version string
+	// AcquiredAt is when the lease was created.
 	AcquiredAt time.Time
-	ExpiresAt  time.Time
+	// ExpiresAt is when the lease expires; zero means it never expires.
+	ExpiresAt time.Time
 }
 
 // Manager is a thread-safe in-memory lease manager with TTL expiry.
+//
+// All mutation and rename checks go through the same manager so that a lease
+// held by one surface (for example an open WebDAV write handle) blocks a
+// conflicting change from another surface before any data is modified. Leases
+// owned by the same session do not conflict with each other.
 type Manager struct {
 	mu     sync.Mutex
 	ttl    time.Duration
@@ -157,7 +172,9 @@ func (m *Manager) AcquireWrite(accountID, path, surface, sessionID, owner, versi
 	return cloneLease(l), nil
 }
 
-// Renew extends a lease from now using the configured TTL.
+// Renew extends a lease from now using the configured TTL. It returns an error
+// wrapping model.ErrNotFound if the lease is unknown, already released or
+// expired.
 func (m *Manager) Renew(leaseID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -204,7 +221,7 @@ func (m *Manager) Get(leaseID string) (*Lease, bool) {
 }
 
 // List returns the public view of all active leases, pruning stale entries
-// first.
+// first. Results are ordered by acquisition time and then by lease ID.
 func (m *Manager) List() []model.LeaseInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()

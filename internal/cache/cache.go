@@ -26,6 +26,7 @@ const (
 	// DefaultBlockSize is the streaming chunk size used by ReadRange.
 	DefaultBlockSize = 4 << 20
 
+	// GiB is the number of bytes in one gibibyte.
 	GiB = int64(1024 * 1024 * 1024)
 )
 
@@ -40,12 +41,27 @@ const (
 // freeBytesFn is replaceable in tests to simulate disk pressure.
 var freeBytesFn = freeBytes
 
-// Limits configures the cache budgets and retention policy.
+// Limits configures the cache budgets and retention policy. Non-positive
+// budget and retention values fall back to the built-in defaults when the
+// limits are normalized; the zero value therefore selects the defaults with
+// thumbnails enabled.
 type Limits struct {
-	ContentBytes      int64
-	ThumbnailBytes    int64
-	MinFreeBytes      int64
-	HotRetentionDays  int
+	// ContentBytes is the maximum total size of cached full and streaming
+	// content entries (default 10 GiB when <= 0).
+	ContentBytes int64
+	// ThumbnailBytes is the separate maximum size of cached thumbnails
+	// (default 1 GiB when <= 0).
+	ThumbnailBytes int64
+	// MinFreeBytes is the minimum free space to keep on the data-root volume;
+	// content is evicted to avoid crossing it when free space can be measured
+	// (default 2 GiB when <= 0).
+	MinFreeBytes int64
+	// HotRetentionDays is how many days a promoted "hot" entry stays protected
+	// before becoming eligible for eviction (default 14 when <= 0).
+	HotRetentionDays int
+	// ThumbnailsEnabled allows storing and serving cached thumbnails. The
+	// zero value normalizes to enabled; callers that need to disable
+	// thumbnails gate thumbnail requests in the operations layer.
 	ThumbnailsEnabled bool
 }
 
@@ -72,18 +88,30 @@ func normalizeLimits(l Limits) Limits {
 	return l
 }
 
-// EntryInfo is the public metadata view of a cached content entry.
+// EntryInfo is the public metadata view of a cached content entry. It reports
+// both the logical remote size and the actual bytes currently stored locally.
 type EntryInfo struct {
-	AccountID   string    `json:"accountId"`
-	Path        string    `json:"path"`
-	Version     string    `json:"version"`
-	Kind        string    `json:"kind"`  // full | stream
-	Class       string    `json:"class"` // stream | hot | pinned
-	Size        int64     `json:"size"`
-	Bytes       int64     `json:"bytes"`
-	LastAccess  time.Time `json:"lastAccess"`
-	AccessCount int       `json:"accessCount"`
-	HotUntil    time.Time `json:"hotUntil,omitempty"`
+	// AccountID identifies the account that owns the cached path.
+	AccountID string `json:"accountId"`
+	// Path is the normalized unified VFS path.
+	Path string `json:"path"`
+	// Version identifies the remote file version the entry caches.
+	Version string `json:"version"`
+	// Kind is "full" for a whole-file blob or "stream" for cached chunks.
+	Kind string `json:"kind"`
+	// Class is "stream", "hot" or "pinned" and drives eviction priority.
+	Class string `json:"class"`
+	// Size is the known full remote size, or -1 when a streaming entry's size
+	// is not yet known.
+	Size int64 `json:"size"`
+	// Bytes is the number of bytes currently stored on disk for the entry.
+	Bytes int64 `json:"bytes"`
+	// LastAccess is the time of the most recent read or promotion.
+	LastAccess time.Time `json:"lastAccess"`
+	// AccessCount is the number of recorded accesses, used for LRU promotion.
+	AccessCount int `json:"accessCount"`
+	// HotUntil is the end of the hot retention window; zero for non-hot entries.
+	HotUntil time.Time `json:"hotUntil,omitempty"`
 }
 
 type contentEntry struct {
@@ -106,7 +134,10 @@ type indexFile struct {
 	Staging []model.StagingInfo `json:"staging,omitempty"`
 }
 
-// Manager is the thread-safe cache manager.
+// Manager is the thread-safe cache manager. It keeps content blobs/chunks,
+// thumbnails and resumable staging files beneath the paths.Layout root and
+// checkpoints their metadata to an index under layout.State. The zero value is
+// not usable; construct one with NewManager.
 type Manager struct {
 	layout    paths.Layout
 	mu        sync.Mutex
@@ -118,7 +149,9 @@ type Manager struct {
 	indexPath string
 }
 
-// NewManager opens or creates the cache under layout.
+// NewManager opens or creates the cache directories under layout, loads the
+// persisted index if present, and reconciles dirty staging files left by a
+// previous crash. Invalid or missing index data is treated as an empty cache.
 func NewManager(layout paths.Layout, limits Limits) (*Manager, error) {
 	if layout.Root == "" {
 		layout = paths.New("")
@@ -153,7 +186,8 @@ func (m *Manager) SetLimits(limits Limits) {
 	m.limits = normalizeLimits(limits)
 }
 
-// SetBlockSize changes the streaming block size (primarily for tests).
+// SetBlockSize changes the streaming block size; non-positive values restore
+// DefaultBlockSize. It is primarily intended for tests.
 func (m *Manager) SetBlockSize(size int64) {
 	if size <= 0 {
 		size = DefaultBlockSize
@@ -1080,7 +1114,8 @@ func (m *Manager) clearThumbsLocked() error {
 }
 
 // Clear removes cached data by kind: "thumbs", "content", or "all"
-// (content + thumbs; pinned entries and dirty staging always stay).
+// (content + thumbs). Pinned content entries and dirty staging files are
+// always preserved so user data is never discarded by a cache clear.
 func (m *Manager) Clear(kind string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1160,7 +1195,7 @@ func (m *Manager) InvalidatePath(accountID, path string, recursive bool) error {
 }
 
 // Stats returns cache usage statistics. Sizes are measured from the actual
-// files on disk.
+// files on disk and dirty staging metadata is reconciled first.
 func (m *Manager) Stats(now time.Time) model.CacheStats {
 	_ = now
 	m.mu.Lock()

@@ -18,6 +18,7 @@ var (
 	ErrLocked              = errors.New("file is locked")
 	ErrInsufficientStorage = errors.New("insufficient local storage")
 	ErrConflict            = errors.New("version conflict")
+	ErrIntegrity           = errors.New("integrity check failed")
 	ErrInvalidPath         = errors.New("invalid path")
 	ErrAuth                = errors.New("authentication failed")
 	ErrUnavailable         = errors.New("unavailable")
@@ -25,13 +26,21 @@ var (
 
 // LockedError carries information about who holds a conflicting lease.
 type LockedError struct {
-	Path    string
-	Holder  string
-	Mode    string
+	// Path is the unified VFS path that is currently locked.
+	Path string
+	// Holder identifies the lock owner (for example a process or session).
+	Holder string
+	// Mode is the conflicting lease mode ("read" or "write").
+	Mode string
+	// Surface identifies the UI/client surface (for example a mounted drive
+	// or in-app editor) that holds the lease.
 	Surface string
+	// Message optionally overrides the formatted error text.
 	Message string
 }
 
+// Error implements the error interface, describing the holder and surface
+// when available, or falling back to a generic message.
 func (e *LockedError) Error() string {
 	if e.Message != "" {
 		return e.Message
@@ -50,16 +59,23 @@ func (e *LockedError) Error() string {
 	return fmt.Sprintf("file is open in %s: %s", who, e.Path)
 }
 
+// Unwrap returns ErrLocked so errors.Is(err, ErrLocked) matches.
 func (e *LockedError) Unwrap() error { return ErrLocked }
 
 // PathError wraps an error with the path it relates to.
 type PathError struct {
-	Op   string
+	// Op is the operation that failed (for example "open provider").
+	Op string
+	// Path is the unified or provider-relative path involved in the failure.
 	Path string
-	Err  error
+	// Err is the underlying cause.
+	Err error
 }
 
+// Error implements the error interface.
 func (e *PathError) Error() string { return fmt.Sprintf("%s %s: %v", e.Op, e.Path, e.Err) }
+
+// Unwrap returns the underlying error so errors.Is and errors.As can inspect it.
 func (e *PathError) Unwrap() error { return e.Err }
 
 // KindFor classifies a file for icon selection and preview decisions.

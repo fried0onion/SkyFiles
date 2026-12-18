@@ -2,10 +2,14 @@ package daemon_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -278,6 +282,180 @@ func TestDaemonEndToEndWithWebDAVMount(t *testing.T) {
 	env.call(t, "mounts.list", nil, &mounts)
 	if len(mounts) != 0 {
 		t.Fatalf("mounts after unmount = %+v", mounts)
+	}
+}
+
+func TestChunkedResumableUploadIntegrityAndActivity(t *testing.T) {
+	env := newTestEnv(t)
+	payload := []byte(strings.Repeat("skyfiles-integrity-", 1024))
+	full := sha256.Sum256(payload)
+	fullHex := hex.EncodeToString(full[:])
+	chunk1, chunk2 := payload[:1000], payload[1000:]
+	sum1 := sha256.Sum256(chunk1)
+	sum2 := sha256.Sum256(chunk2)
+
+	var sess struct {
+		ID       string `json:"id"`
+		Received int64  `json:"received"`
+		Size     int64  `json:"size"`
+	}
+	env.call(t, "uploads.create", map[string]any{
+		"path": "/Demo/Documents/chunked.bin", "size": len(payload), "overwrite": true, "sha256": fullHex,
+		"surface": "ui", "sessionId": "ui-chunk",
+	}, &sess)
+	if sess.ID == "" || sess.Received != 0 {
+		t.Fatalf("uploads.create = %+v", sess)
+	}
+	// Wrong offset must be rejected without corrupting the staged file.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := env.client.Call(ctx, "uploads.append", map[string]any{
+		"id": sess.ID, "offset": 10, "data": base64.StdEncoding.EncodeToString(chunk1), "sha256": hex.EncodeToString(sum1[:]),
+	}, nil)
+	if err == nil {
+		t.Fatal("expected offset conflict")
+	}
+	// Bad chunk checksum must be rejected.
+	err = env.client.Call(ctx, "uploads.append", map[string]any{
+		"id": sess.ID, "offset": 0, "data": base64.StdEncoding.EncodeToString(chunk1), "sha256": strings.Repeat("0", 64),
+	}, nil)
+	if err == nil {
+		t.Fatal("expected checksum rejection")
+	}
+	env.call(t, "uploads.append", map[string]any{
+		"id": sess.ID, "offset": 0, "data": base64.StdEncoding.EncodeToString(chunk1), "sha256": hex.EncodeToString(sum1[:]),
+	}, &sess)
+	if sess.Received != int64(len(chunk1)) {
+		t.Fatalf("received after chunk1 = %d", sess.Received)
+	}
+	// Simulate a daemon-client reload: list sessions must show the pending offset.
+	var pending []struct {
+		ID       string `json:"id"`
+		Received int64  `json:"received"`
+	}
+	env.call(t, "uploads.list", nil, &pending)
+	if len(pending) != 1 || pending[0].ID != sess.ID || pending[0].Received != int64(len(chunk1)) {
+		t.Fatalf("uploads.list = %+v", pending)
+	}
+	env.call(t, "uploads.append", map[string]any{
+		"id": sess.ID, "offset": int64(len(chunk1)), "data": base64.StdEncoding.EncodeToString(chunk2), "sha256": hex.EncodeToString(sum2[:]),
+	}, &sess)
+	if sess.Received != int64(len(payload)) {
+		t.Fatalf("received after chunk2 = %d", sess.Received)
+	}
+	var fin struct {
+		File struct {
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		} `json:"file"`
+		SHA256       string `json:"sha256"`
+		Verified     bool   `json:"verified"`
+		Verification string `json:"verification"`
+	}
+	env.call(t, "uploads.finish", map[string]any{"id": sess.ID, "surface": "ui", "sessionId": "ui-chunk"}, &fin)
+	if !fin.Verified || fin.SHA256 != fullHex || fin.File.Size != int64(len(payload)) || fin.File.Path != "/Demo/Documents/chunked.bin" {
+		t.Fatalf("uploads.finish = %+v", fin)
+	}
+	// Verify the stored content by downloading through the resumable downloader.
+	dest := t.TempDir() + "/chunked.bin"
+	var dl struct {
+		Destination  string `json:"destination"`
+		Size         int64  `json:"size"`
+		SHA256       string `json:"sha256"`
+		Verified     bool   `json:"verified"`
+		Verification string `json:"verification"`
+	}
+	env.call(t, "transfers.download", map[string]any{"path": "/Demo/Documents/chunked.bin", "destination": dest}, &dl)
+	got, _ := os.ReadFile(dest)
+	if !dl.Verified || dl.SHA256 != fullHex || string(got) != string(payload) {
+		t.Fatalf("transfers.download = %+v (len=%d)", dl, len(got))
+	}
+	// Activity history must include both verified transfers.
+	var summary model.TransferSummary
+	env.call(t, "transfers.summary", nil, &summary)
+	if summary.ActiveCount != 0 || summary.CompletedCount < 2 {
+		t.Fatalf("transfers.summary = %+v", summary)
+	}
+	var list []model.TransferRecord
+	env.call(t, "transfers.list", map[string]any{"limit": 10}, &list)
+	if len(list) < 2 || !list[0].Verified {
+		t.Fatalf("transfers.list = %+v", list)
+	}
+	env.call(t, "transfers.clearHistory", nil, nil)
+	env.call(t, "transfers.summary", nil, &summary)
+	if summary.CompletedCount != 0 {
+		t.Fatalf("history not cleared: %+v", summary)
+	}
+}
+
+func TestMediaInfoAndInAppTranscode(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	env := newTestEnv(t)
+	mediaDir := t.TempDir()
+	videoPath := filepath.Join(mediaDir, "test.mp4")
+	gen := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", videoPath)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg cannot generate h264/aac test video: %v (%s)", err, out)
+	}
+	if _, err := env.store.AddAccount("local", "Videos", "Videos", map[string]string{"root": mediaDir}, nil); err != nil {
+		t.Fatal(err)
+	}
+	env.engine.Reload()
+
+	var info struct {
+		MediaURL     string `json:"mediaUrl"`
+		TranscodeURL string `json:"transcodeUrl"`
+		Engine       string `json:"engine"`
+		Playback     struct {
+			WebViewCompatible bool    `json:"webViewCompatible"`
+			RecommendedEngine string  `json:"recommendedEngine"`
+			VideoCodec        string  `json:"videoCodec"`
+			AudioCodec        string  `json:"audioCodec"`
+			Width             int     `json:"width"`
+			DurationSec       float64 `json:"durationSec"`
+		} `json:"playback"`
+	}
+	env.call(t, "media.info", map[string]any{"path": "/Videos/test.mp4", "sessionId": "ui-media"}, &info)
+	if info.MediaURL == "" || info.TranscodeURL == "" || !strings.HasPrefix(info.MediaURL, "http://127.0.0.1:") {
+		t.Fatalf("media.info URLs = %+v", info)
+	}
+	if !info.Playback.WebViewCompatible || info.Playback.RecommendedEngine != "webview" || info.Playback.VideoCodec != "h264" || info.Playback.AudioCodec != "aac" || info.Playback.Width != 160 {
+		t.Fatalf("playback info = %+v", info.Playback)
+	}
+	// Direct range stream.
+	req, _ := http.NewRequest(http.MethodGet, info.MediaURL, nil)
+	req.Header.Set("Range", "bytes=0-15")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("direct media range: resp=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// In-app transcode fallback must produce a playable fragmented MP4 stream.
+	tresp, err := http.Get(info.TranscodeURL + "?quality=480&start=0")
+	if err != nil || tresp.StatusCode != http.StatusOK {
+		t.Fatalf("transcode stream: resp=%v err=%v", tresp, err)
+	}
+	head := make([]byte, 4096)
+	n, _ := io.ReadFull(tresp.Body, head)
+	_ = tresp.Body.Close()
+	if n < 16 {
+		t.Fatalf("transcode stream too short: %d bytes", n)
+	}
+	// Fragmented MP4 starts with an ftyp box ("ftyp" at offset 4).
+	if string(head[4:8]) != "ftyp" {
+		t.Fatalf("transcode output is not MP4 (first bytes % x)", head[:12])
+	}
+	// Transcoding probe/direct playback must not leave a queued activity record.
+	var summary model.TransferSummary
+	env.call(t, "transfers.summary", nil, &summary)
+	if summary.ActiveCount != 0 {
+		t.Fatalf("media playback left active transfers behind: %+v", summary)
 	}
 }
 

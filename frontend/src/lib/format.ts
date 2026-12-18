@@ -120,6 +120,44 @@ export function hashString(value: string): number {
   return h >>> 0;
 }
 
+/** Transfer bandwidth: "0 B/s" · "3.2 MB/s" · "1.4 GB/s". */
+export function formatSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond < 1) return '0 B/s';
+  return `${formatBytes(bytesPerSecond)}/s`;
+}
+
+/** Remaining transfer time: "8s" · "2m 14s" · "1h 04m". */
+export function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  const total = Math.ceil(seconds);
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return s > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return `${h}h ${String(rem).padStart(2, '0')}m`;
+}
+
+/** Player clock: "0:00" · "2:14" · "1:02:09". */
+export function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Parse a "2:14" / "1:02:09" duration hint into seconds. */
+export function parseClock(value: string | undefined): number {
+  if (!value) return 0;
+  const parts = value.split(':').map((p) => Number(p.trim()));
+  if (!parts.length || parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
 /** Short arrow-key label per platform. */
 export function modKey(skin: 'macos' | 'windows' | 'linux'): string {
   return skin === 'macos' ? '⌘' : 'Ctrl';

@@ -8,13 +8,16 @@ import type {
   FieldSpec,
   FileLock,
   MountRecord,
+  PlaybackInfo,
   PreviewArt,
   PreviewSpec,
   ProviderSpec,
   RecentEntry,
   RemoteFile,
   Settings,
+  TransferRecord,
 } from '../api';
+import { parseClock } from '../lib/format';
 
 export const APP_VERSION = '0.1.0';
 export const APP_AUTHOR = 'fried0onion';
@@ -450,6 +453,48 @@ const INDEX_HTML = `<!doctype html>
   </body>
 </html>`;
 
+/** Deterministic demo media analysis for the browser mock backend. */
+export function videoPlaybackFor(name: string, path: string, durationHint?: string): PlaybackInfo {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.mov') || lower.includes('brand-film')) {
+    const film = lower.includes('brand-film');
+    return {
+      path,
+      container: 'QuickTime MOV',
+      videoCodec: film ? 'ProRes 422 HQ' : 'HEVC',
+      audioCodec: film ? 'PCM 24-bit' : 'AAC',
+      width: film ? 3840 : 1920,
+      height: film ? 2160 : 1080,
+      durationSec: parseClock(durationHint) || (film ? 228 : 96),
+      bitrate: film ? 148_000_000 : 18_400_000,
+      subtitleStreams: 0,
+      audioStreams: film ? 2 : 1,
+      webViewCompatible: false,
+      recommendedEngine: 'transcode',
+      reason: film
+        ? 'ProRes in a QuickTime container can’t decode in the embedded WebView — SkyFiles transcodes to H.264/AAC in-app.'
+        : 'This QuickTime movie isn’t WebView-compatible — SkyFiles transcodes locally in-app.',
+    };
+  }
+  const isTeaser = lower.includes('teaser');
+  const isWebm = lower.endsWith('.webm');
+  return {
+    path,
+    container: isWebm ? 'WebM' : 'MP4',
+    videoCodec: isWebm ? 'VP9' : 'H.264 (AVC)',
+    audioCodec: isWebm ? 'Opus' : 'AAC',
+    width: 1920,
+    height: 1080,
+    durationSec: parseClock(durationHint) || (isTeaser ? 32 : 134),
+    bitrate: isTeaser ? 12_000_000 : 14_800_000,
+    subtitleStreams: isTeaser ? 0 : 1,
+    audioStreams: 1,
+    webViewCompatible: true,
+    recommendedEngine: 'webview',
+    reason: 'H.264 + AAC plays natively with hardware decode in the embedded WebView.',
+  };
+}
+
 function seedEntryToFile(e: SeedEntry, accounts: Account[]): RemoteFile {
   const account = accounts.find((a) => a.id === e.accountId)!;
   const name = e.path.slice(e.path.lastIndexOf('/') + 1);
@@ -478,6 +523,7 @@ function seedEntryToFile(e: SeedEntry, accounts: Account[]): RemoteFile {
     duration: e.duration,
     pages: e.pages,
   };
+  const isVideo = preview.art === 'video';
   return {
     name,
     path: e.path,
@@ -495,6 +541,12 @@ function seedEntryToFile(e: SeedEntry, accounts: Account[]): RemoteFile {
     favorite: e.favorite ?? false,
     lock: e.lock ?? null,
     preview,
+    ...(isVideo
+      ? {
+          mediaUrl: '',
+          playback: videoPlaybackFor(name, e.path, e.duration),
+        }
+      : {}),
   };
 }
 
@@ -957,6 +1009,155 @@ export const SEED_RECENT: RecentEntry[] = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* Transfers (live activity + history)                                 */
+/* ------------------------------------------------------------------ */
+
+const SHA_HERO_BANNER =
+  '9f2c8a1b4e7d6c5a0b3f1e2d4c6b8a9f9f2c8a1b4e7d6c5a0b3f1e2d4c6b8a9f';
+const SHA_BRAND_GUIDELINES =
+  'b7e1d4c9a2f6038e5d1c9b7a4f2e6d80b7e1d4c9a2f6038e5d1c9b7a4f2e6d80';
+
+export function createSeedTransfers(nowMs = Date.now()): TransferRecord[] {
+  const now = new Date(nowMs).toISOString();
+  const at = (msAgo: number): string => new Date(nowMs - msAgo).toISOString();
+  const speed = (mbPerSec: number): number => Math.round(mbPerSec * MB(1));
+
+  return [
+    /* ---------------- Active ---------------- */
+    {
+      id: 'tr-upload-product-demo',
+      kind: 'upload',
+      accountId: 'acc-s3',
+      accountName: 'Studio Archive',
+      remotePath: '/Videos/product-demo.mp4',
+      name: 'product-demo.mp4',
+      localPath: '~/Movies/product-demo.mp4',
+      totalBytes: MB(248),
+      transferredBytes: Math.round(MB(248) * 0.62),
+      bytesPerSecond: speed(3.2),
+      protocol: 'Multipart',
+      status: 'running',
+      resumed: true,
+      startedAt: at(96_000),
+      updatedAt: now,
+    },
+    {
+      id: 'tr-download-brand-film',
+      kind: 'download',
+      accountId: 'acc-s3',
+      accountName: 'Studio Archive',
+      remotePath: '/Masters/brand-film.mov',
+      name: 'brand-film.mov',
+      localPath: '~/Downloads/brand-film.mov',
+      totalBytes: GB(4.2),
+      transferredBytes: Math.round(GB(4.2) * 0.38),
+      bytesPerSecond: speed(8.4),
+      protocol: 'Range',
+      status: 'running',
+      resumed: true,
+      startedAt: at(214_000),
+      updatedAt: now,
+    },
+    {
+      id: 'tr-upload-raw-footage',
+      kind: 'upload',
+      accountId: 'acc-onedrive',
+      accountName: 'OneDrive',
+      remotePath: '/Videos/raw-footage-proxy.zip',
+      name: 'raw-footage-proxy.zip',
+      localPath: '~/Movies/raw-footage-proxy.zip',
+      totalBytes: MB(680),
+      transferredBytes: Math.round(MB(680) * 0.31),
+      bytesPerSecond: 0,
+      protocol: 'Resumable',
+      status: 'paused',
+      resumed: true,
+      startedAt: at(26 * MIN),
+      updatedAt: at(7 * MIN),
+    },
+
+    /* ---------------- History ---------------- */
+    {
+      id: 'tr-history-hero-banner',
+      kind: 'download',
+      accountId: 'acc-gdrive',
+      accountName: 'Google Drive',
+      remotePath: '/Photos/hero-banner.png',
+      name: 'hero-banner.png',
+      localPath: '~/Downloads/hero-banner.png',
+      totalBytes: MB(3.8),
+      transferredBytes: MB(3.8),
+      bytesPerSecond: speed(12.4),
+      protocol: 'Range',
+      status: 'completed',
+      verified: true,
+      sha256: SHA_HERO_BANNER,
+      verification: 'SHA-256 verified',
+      startedAt: at(2 * HOUR + 10 * MIN),
+      updatedAt: at(2 * HOUR + 9 * MIN),
+      finishedAt: at(2 * HOUR + 9 * MIN),
+    },
+    {
+      id: 'tr-history-brand-guidelines',
+      kind: 'upload',
+      accountId: 'acc-dropbox',
+      accountName: 'Dropbox',
+      remotePath: '/Design Assets/Brand Guidelines.pdf',
+      name: 'Brand Guidelines.pdf',
+      localPath: '~/Documents/Brand Guidelines.pdf',
+      totalBytes: MB(8.4),
+      transferredBytes: MB(8.4),
+      bytesPerSecond: speed(4.6),
+      protocol: 'Multipart',
+      status: 'completed',
+      verified: true,
+      sha256: SHA_BRAND_GUIDELINES,
+      verification: 'SHA-256 verified · multipart ETag',
+      startedAt: at(4 * HOUR + 21 * MIN),
+      updatedAt: at(4 * HOUR + 20 * MIN),
+      finishedAt: at(4 * HOUR + 20 * MIN),
+    },
+    {
+      id: 'tr-history-offline-copy',
+      kind: 'download',
+      accountId: 'acc-onedrive',
+      accountName: 'OneDrive',
+      remotePath: '/Archive/offline-copy.zip',
+      name: 'offline-copy.zip',
+      localPath: '~/Downloads/offline-copy.zip',
+      totalBytes: MB(64),
+      transferredBytes: Math.round(MB(64) * 0.72),
+      bytesPerSecond: 0,
+      protocol: 'Resumable',
+      status: 'failed',
+      resumed: true,
+      error: 'Connection reset by peer · 3 retries exhausted; resume checkpoint kept',
+      startedAt: at(DAY + 2 * HOUR),
+      updatedAt: at(DAY + HOUR + 52 * MIN),
+      finishedAt: at(DAY + HOUR + 52 * MIN),
+    },
+    {
+      id: 'tr-history-press-kit',
+      kind: 'download',
+      accountId: 'acc-gdrive',
+      accountName: 'Google Drive',
+      remotePath: '/Photos/press-kit.zip',
+      name: 'press-kit.zip',
+      localPath: '~/Downloads/press-kit.zip',
+      totalBytes: MB(84),
+      transferredBytes: MB(24),
+      bytesPerSecond: 0,
+      protocol: 'Range',
+      status: 'canceled',
+      error: 'Canceled — partial cache released',
+      startedAt: at(3 * DAY + 40 * MIN),
+      updatedAt: at(3 * DAY + 35 * MIN),
+      finishedAt: at(3 * DAY + 35 * MIN),
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ */
 /* Mounts                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1024,6 +1225,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mountBasePath: '~/SkyFiles',
   startAtLogin: false,
   mountOnlyTray: true,
+  videoPlayerEngine: 'auto',
 };
 
 export function dataRootFor(os: string): string {

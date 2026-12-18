@@ -39,6 +39,8 @@ import {
   type Skin,
   type SkyApi,
   type ThemeMode,
+  type TransferRecord,
+  type TransferSummary,
   type UploadFilesRequest,
 } from '../api';
 import {
@@ -53,8 +55,10 @@ import {
   SECRET_FIELD_KEYS,
   createSeedCacheStats,
   createSeedFiles,
+  createSeedTransfers,
   dataRootFor,
   inferFileMeta,
+  videoPlaybackFor,
 } from './data';
 
 /* ------------------------------------------------------------------ */
@@ -67,9 +71,48 @@ interface MockState {
   files: RemoteFile[];
   recent: RecentEntry[];
   mounts: MountRecord[];
+  transfers: TransferRecord[];
+  /** Nominal speed per active transfer so jitter never compounds across ticks. */
+  transferSpeeds: Record<string, number>;
+  transferLastTick: number;
   stats: CacheStats;
   platform: PlatformInfo;
   seq: number;
+}
+
+const ACTIVE_TRANSFER_RANK: Record<TransferRecord['status'], number> = {
+  running: 0,
+  verifying: 1,
+  queued: 2,
+  paused: 3,
+  completed: 99,
+  failed: 99,
+  canceled: 99,
+};
+
+function isActiveTransfer(t: TransferRecord): boolean {
+  return ACTIVE_TRANSFER_RANK[t.status] < 99;
+}
+
+function hashStr(value: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function demoSha256(seed: string): string {
+  const input = seed || 'skyfiles';
+  let chunks = '';
+  let h = 2166136261;
+  for (let i = 0; chunks.length < 64; i += 1) {
+    h ^= input.charCodeAt(i % input.length) + i * 131;
+    h = Math.imul(h, 16777619) >>> 0;
+    chunks += h.toString(16).padStart(8, '0');
+  }
+  return chunks.slice(0, 64);
 }
 
 function detectPlatform(): PlatformInfo {
@@ -122,12 +165,21 @@ function createInitialState(): MockState {
     reduceTransparency: typeof prefs.transparency === 'boolean' ? !prefs.transparency : false,
   };
   const stats = createSeedCacheStats(dataRootFor(platform.os));
+  const now = Date.now();
+  const transfers = createSeedTransfers(now);
+  const transferSpeeds: Record<string, number> = {};
+  for (const t of transfers) {
+    if (t.status === 'running') transferSpeeds[t.id] = t.bytesPerSecond;
+  }
   return {
     settings,
     accounts: SEED_ACCOUNTS.map((a) => ({ ...a, config: { ...a.config } })),
     files: createSeedFiles(),
     recent: SEED_RECENT.map((r) => ({ ...r })),
     mounts: SEED_MOUNTS.map((m) => ({ ...m })),
+    transfers,
+    transferSpeeds,
+    transferLastTick: now,
     stats,
     platform,
     seq: 100,
@@ -330,6 +382,87 @@ export class MockSkyApi implements SkyApi {
     };
   }
 
+  /* ----------------------------- transfers ------------------------- */
+
+  private recordCompletedTransfer(input: {
+    kind: TransferRecord['kind'];
+    accountId: string;
+    accountName: string;
+    remotePath?: string;
+    name: string;
+    localPath?: string;
+    totalBytes: number;
+    protocol: string;
+    startedAt: number;
+    verification?: string;
+  }): void {
+    const now = Date.now();
+    const bytes = Math.max(0, Math.round(input.totalBytes || 0));
+    const elapsed = Math.max(0.25, (now - input.startedAt) / 1000);
+    const iso = new Date(now).toISOString();
+    this.state.seq += 1;
+    const record: TransferRecord = {
+      id: `tr-local-${this.state.seq}`,
+      kind: input.kind,
+      accountId: input.accountId,
+      accountName: input.accountName,
+      remotePath: input.remotePath,
+      name: input.name,
+      localPath: input.localPath,
+      totalBytes: bytes,
+      transferredBytes: bytes,
+      bytesPerSecond: bytes > 0 ? Math.round(bytes / elapsed) : 0,
+      protocol: input.protocol,
+      status: 'completed',
+      verified: true,
+      sha256: demoSha256(`${input.kind}:${input.accountId}:${input.remotePath ?? input.name}:${now}`),
+      verification: input.verification ?? 'SHA-256 verified',
+      startedAt: new Date(input.startedAt).toISOString(),
+      updatedAt: iso,
+      finishedAt: iso,
+    };
+    this.state.transfers = [record, ...this.state.transfers];
+  }
+
+  /** Advance animated demo transfers using elapsed wall-clock time. */
+  private tickTransfers(nowMs = Date.now()): void {
+    const last = this.state.transferLastTick || nowMs;
+    const elapsed = Math.max(0, (nowMs - last) / 1000);
+    const nowIso = new Date(nowMs).toISOString();
+    for (const t of this.state.transfers) {
+      if (t.status === 'running') {
+        const base = this.state.transferSpeeds[t.id] ?? t.bytesPerSecond;
+        const phase = hashStr(t.id) % 100;
+        const jitter = 1 + 0.08 * Math.sin((nowMs / 1000 + phase) * 0.7);
+        t.bytesPerSecond = Math.max(1, Math.round(base * jitter));
+        if (elapsed > 0) {
+          t.transferredBytes = Math.min(
+            t.totalBytes,
+            Math.round(t.transferredBytes + t.bytesPerSecond * elapsed),
+          );
+        }
+        t.updatedAt = nowIso;
+        if (t.transferredBytes >= t.totalBytes) {
+          t.transferredBytes = t.totalBytes;
+          t.status = 'verifying';
+          t.bytesPerSecond = 0;
+          t.updatedAt = nowIso;
+        }
+      } else if (t.status === 'verifying') {
+        if (nowMs - Date.parse(t.updatedAt || nowIso) >= 650) {
+          t.status = 'completed';
+          t.bytesPerSecond = 0;
+          t.verified = true;
+          t.sha256 = t.sha256 ?? demoSha256(`${t.kind}:${t.id}`);
+          t.verification = t.verification ?? 'SHA-256 verified';
+          t.finishedAt = nowIso;
+          t.updatedAt = nowIso;
+        }
+      }
+    }
+    this.state.transferLastTick = nowMs;
+  }
+
   /* ------------------------------ platform ------------------------- */
 
   async getPlatformInfo(): Promise<PlatformInfo> {
@@ -345,6 +478,10 @@ export class MockSkyApi implements SkyApi {
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
     const next: Settings = { ...this.state.settings, ...patch };
     if (!isValidTheme(next.theme)) next.theme = 'system';
+    next.videoPlayerEngine =
+      next.videoPlayerEngine === 'mpv' || next.videoPlayerEngine === 'transcode'
+        ? next.videoPlayerEngine
+        : 'auto';
     next.reduceTransparency = Boolean(next.reduceTransparency);
     next.thumbnailsEnabled = Boolean(next.thumbnailsEnabled);
     next.startAtLogin = Boolean(next.startAtLogin);
@@ -461,6 +598,9 @@ export class MockSkyApi implements SkyApi {
         pinned: false,
         lock: null,
         preview: { art: inferred.art, preset: inferred.preset, ...preview },
+        ...(inferred.art === 'video'
+          ? { mediaUrl: '', playback: videoPlaybackFor(baseName(path), path) }
+          : {}),
         ...extra,
       };
     };
@@ -677,6 +817,7 @@ _This is sample content created by the browser demo. No data left this tab._
   }
 
   async uploadFiles(req: UploadFilesRequest): Promise<RemoteFile[]> {
+    const startedAt = Date.now();
     await sleep(760);
     const acc = this.account(req.accountId);
     const parent = normPath(req.parentPath);
@@ -692,9 +833,10 @@ _This is sample content created by the browser demo. No data left this tab._
       const safe = validateName(meta.name, 'file name');
       const name = this.uniqueName(acc.id, parent, safe);
       const inferred = inferFileMeta(name);
+      const filePath = joinPath(parent, name);
       const file: RemoteFile = {
         name,
-        path: joinPath(parent, name),
+        path: filePath,
         isDir: false,
         size: Math.max(0, Math.round(meta.size || 0)),
         modifiedAt: now,
@@ -708,15 +850,32 @@ _This is sample content created by the browser demo. No data left this tab._
         pinned: false,
         lock: null,
         preview: { art: inferred.art, preset: inferred.preset },
+        ...(inferred.art === 'video'
+          ? { mediaUrl: '', playback: videoPlaybackFor(name, filePath) }
+          : {}),
       };
       this.state.files.push(file);
       created.push(file);
     }
     for (const file of created.slice(0, 8)) this.recentFor(file, 'uploaded');
+    for (const file of created) {
+      this.recordCompletedTransfer({
+        kind: 'upload',
+        accountId: acc.id,
+        accountName: acc.alias,
+        remotePath: file.path,
+        name: file.name,
+        totalBytes: file.size,
+        protocol: file.size > MB(16) ? 'Multipart' : 'Resumable',
+        startedAt,
+        verification: 'SHA-256 verified · upload checksum',
+      });
+    }
     return created.map((f) => this.decorate(f));
   }
 
   async setPinned(req: FileFlagRequest): Promise<RemoteFile> {
+    const startedAt = Date.now();
     await sleep(req.pinned ? 480 : 240);
     const acc = this.account(req.accountId);
     const idx = this.findIndex(acc.id, req.path);
@@ -729,6 +888,7 @@ _This is sample content created by the browser demo. No data left this tab._
         `“${file.name}” is larger than the 4 GB offline limit for a single file. It stays available on demand.`,
       );
     }
+    const wasPinned = Boolean(file.pinned);
     file.pinned = next;
     const s = this.state.stats;
     if (next) {
@@ -737,6 +897,20 @@ _This is sample content created by the browser demo. No data left this tab._
     } else {
       s.pinnedBytes = Math.max(0, s.pinnedBytes - file.size);
       s.pinnedCount = Math.max(0, s.pinnedCount - 1);
+    }
+    if (next && !wasPinned) {
+      this.recordCompletedTransfer({
+        kind: 'download',
+        accountId: acc.id,
+        accountName: acc.alias,
+        remotePath: file.path,
+        name: file.name,
+        localPath: `Offline cache · ${file.name}`,
+        totalBytes: file.size,
+        protocol: 'Range',
+        startedAt,
+        verification: 'SHA-256 verified · offline cache',
+      });
     }
     this.recalcStats();
     return this.decorate(file);
@@ -752,11 +926,23 @@ _This is sample content created by the browser demo. No data left this tab._
   }
 
   async downloadFile(req: FileRef): Promise<DownloadResult> {
+    const startedAt = Date.now();
     await sleep(520);
     const acc = this.account(req.accountId);
     const file = this.find(acc.id, req.path);
     if (file.isDir) throw new ApiError('validation', 'Folders can’t be downloaded as a single file yet.');
     this.recentFor(file, 'downloaded');
+    this.recordCompletedTransfer({
+      kind: 'download',
+      accountId: acc.id,
+      accountName: acc.alias,
+      remotePath: file.path,
+      name: file.name,
+      localPath: `~/Downloads/${file.name}`,
+      totalBytes: file.size,
+      protocol: file.size > MB(16) ? 'Range' : 'Resumable',
+      startedAt,
+    });
     return { fileName: file.name, size: file.size, simulated: true };
   }
 
@@ -867,6 +1053,56 @@ _This is sample content created by the browser demo. No data left this tab._
     this.state.mounts = this.state.mounts.filter((m) => m.id !== req.id);
   }
 
+  /* ------------------------------ transfers ------------------------ */
+
+  async listTransfers(limit?: number): Promise<TransferRecord[]> {
+    await sleep(18);
+    this.tickTransfers();
+    const sorted = [...this.state.transfers].sort((a, b) => {
+      const ra = ACTIVE_TRANSFER_RANK[a.status];
+      const rb = ACTIVE_TRANSFER_RANK[b.status];
+      if (ra !== rb) return ra - rb;
+      if (ra < 99) return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      return (b.finishedAt || b.updatedAt || '').localeCompare(a.finishedAt || a.updatedAt || '');
+    });
+    return clone(limit && limit > 0 ? sorted.slice(0, limit) : sorted);
+  }
+
+  async getTransferSummary(): Promise<TransferSummary> {
+    await sleep(12);
+    this.tickTransfers();
+    const active = this.state.transfers.filter(isActiveTransfer);
+    const history = this.state.transfers.filter((t) => !isActiveTransfer(t));
+    let uploadBytesPerSecond = 0;
+    let downloadBytesPerSecond = 0;
+    let pendingBytes = 0;
+    for (const t of active) {
+      if (t.status === 'running') {
+        if (t.kind === 'upload') uploadBytesPerSecond += t.bytesPerSecond;
+        else downloadBytesPerSecond += t.bytesPerSecond;
+      }
+      pendingBytes += Math.max(0, t.totalBytes - t.transferredBytes);
+    }
+    return {
+      activeCount: active.length,
+      activeUploads: active.filter((t) => t.kind === 'upload').length,
+      activeDownloads: active.filter((t) => t.kind === 'download').length,
+      uploadBytesPerSecond: Math.round(uploadBytesPerSecond),
+      downloadBytesPerSecond: Math.round(downloadBytesPerSecond),
+      totalBytesPerSecond: Math.round(uploadBytesPerSecond + downloadBytesPerSecond),
+      pendingBytes: Math.round(pendingBytes),
+      historyCount: history.length,
+      completedCount: history.filter((t) => t.status === 'completed').length,
+      failedCount: history.filter((t) => t.status === 'failed').length,
+    };
+  }
+
+  async clearTransferHistory(): Promise<void> {
+    await sleep(140);
+    this.tickTransfers();
+    this.state.transfers = this.state.transfers.filter(isActiveTransfer);
+  }
+
   /* ---------------------------- data lifecycle --------------------- */
 
   async removeLocalData(): Promise<void> {
@@ -890,6 +1126,9 @@ _This is sample content created by the browser demo. No data left this tab._
       files: [],
       recent: [],
       mounts: [],
+      transfers: [],
+      transferSpeeds: {},
+      transferLastTick: Date.now(),
       stats,
       platform,
       seq: 100,

@@ -35,8 +35,9 @@ func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, 
 	}
 }
 
-// Upload writes r to a unified path, acquiring a write lease and promoting the
-// saved file into the hot cache. Put is an alias for Upload.
+// Upload writes r to a unified path. It acquires a write lease, stages bytes
+// under the data root, verifies/uploading through the transfer manager, and
+// promotes the saved file into the hot cache. Put is an alias for Upload.
 func (e *Engine) Upload(ctx context.Context, path string, r io.Reader, size int64, overwrite bool, surface, session, owner string) (model.RemoteFile, error) {
 	return e.uploadInternal(ctx, path, r, size, overwrite, surface, session, owner)
 }
@@ -375,6 +376,8 @@ type cacheRangeReader struct {
 	remaining int64
 }
 
+// Read streams the next chunk of the source file through the cache so
+// cross-account copies reuse cached blocks and can resume range reads.
 func (r *cacheRangeReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, io.EOF

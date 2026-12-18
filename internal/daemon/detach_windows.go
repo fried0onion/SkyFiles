@@ -10,6 +10,8 @@ const (
 	createNoWindow        = 0x08000000
 )
 
+// detachedProcAttr starts the daemon in a detached, hidden process group so
+// it survives the parent process exiting without opening a console window.
 func detachedProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: createNewProcessGroup | detachedProcess | createNoWindow, HideWindow: true}
 }

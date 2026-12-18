@@ -18,10 +18,11 @@
   z-index: 1;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  grid-template-rows: var(--toolbar-h) minmax(0, 1fr);
+  grid-template-rows: var(--toolbar-h) minmax(0, 1fr) auto;
   grid-template-areas:
     "sidebar toolbar"
-    "sidebar workspace";
+    "sidebar workspace"
+    "activity activity";
   border-radius: var(--radius-window);
   overflow: hidden;
   background: var(--main-bg);
@@ -33,7 +34,8 @@
 :root[data-platform="macos"] .app-window {
   grid-template-areas:
     "toolbar toolbar"
-    "sidebar workspace";
+    "sidebar workspace"
+    "activity activity";
   box-shadow: 0 0 0 1px var(--window-rim), 0 0 0 2px rgba(6, 16, 38, 0.16),
     0 42px 92px -30px rgba(2, 10, 26, 0.66), 0 16px 40px -18px rgba(2, 10, 26, 0.46);
 }
@@ -1017,7 +1019,8 @@
 [data-transparency="off"] .inspector,
 [data-transparency="off"] .sidebar,
 [data-transparency="off"] .toolbar,
-[data-transparency="off"] .menu {
+[data-transparency="off"] .menu,
+[data-transparency="off"] .activity-bar {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

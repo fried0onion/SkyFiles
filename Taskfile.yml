@@ -39,7 +39,9 @@ tasks:
     summary: Builds the headless skyfiles daemon/CLI into bin/skyfilesd
     cmds:
       - mkdir -p {{.BIN_DIR}}
-      - go build -trimpath -o {{.BIN_DIR}}/skyfilesd ./cmd/skyfilesd
+      # DAEMON_TAGS defaults to Linux FUSE3 tags. Override for other hosts,
+      # e.g. DAEMON_TAGS=skyfuse on Windows/macOS or empty for WebDAV-only.
+      - go build -tags "{{.DAEMON_TAGS | default "skyfuse,fuse3"}}" -trimpath -o {{.BIN_DIR}}/skyfilesd ./cmd/skyfilesd
 
   dev:
     summary: Runs the application in development mode

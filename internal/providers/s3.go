@@ -103,6 +103,7 @@ type S3Provider struct {
 	client      *http.Client
 	now         func() time.Time
 	virtualHost bool
+	partSize    int64 // optional multipart part size override (0 = defaultPartSize)
 }
 
 func newS3Provider(account model.Account, secrets map[string]string) (Provider, error) {
@@ -349,7 +350,7 @@ func s3SentinelFor(status int, code string) error {
 		return model.ErrAuth
 	case "AccessDenied", "AllAccessDisabled", "AccountProblem":
 		return model.ErrPermission
-	case "NoSuchKey", "NoSuchBucket", "NoSuchVersion", "NotFound":
+	case "NoSuchKey", "NoSuchBucket", "NoSuchVersion", "NoSuchUpload", "NotFound":
 		return model.ErrNotFound
 	case "BucketAlreadyExists", "BucketAlreadyOwnedByYou":
 		return model.ErrAlreadyExists
@@ -377,7 +378,7 @@ func s3SentinelFor(status int, code string) error {
 		return model.ErrConflict
 	case http.StatusLocked:
 		return model.ErrLocked
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return model.ErrUnavailable
 	case http.StatusInsufficientStorage:
 		return model.ErrInsufficientStorage
@@ -587,6 +588,9 @@ func (p *S3Provider) listAllKeys(ctx context.Context, prefix string) ([]string, 
 
 // ------------------------------------------------------------------ Provider
 
+// Test checks bucket access with HeadBucket, falling back to a one-key
+// ListObjectsV2 probe for S3-compatible services that reject HEAD, and returns
+// the bucket name.
 func (p *S3Provider) Test(ctx context.Context) (string, error) {
 	resp, err := p.do(ctx, "test", http.MethodHead, "", nil, nil, nil)
 	if err != nil {
@@ -624,6 +628,10 @@ func (p *S3Provider) Test(ctx context.Context) (string, error) {
 	return "", err
 }
 
+// List returns direct children of remote using a delimited ListObjectsV2 scan
+// across pages. Common prefixes and directory-marker objects are merged into
+// folder entries, results are sorted, and repeated continuation tokens stop
+// pagination.
 func (p *S3Provider) List(ctx context.Context, remote string) ([]model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	prefix := p.listPrefix(remote)
@@ -791,6 +799,9 @@ func s3FileFromHead(remote string, resp *http.Response) model.RemoteFile {
 	}
 }
 
+// Stat returns metadata for an object via HEAD, or synthesizes a directory
+// entry for a key prefix. The provider root always exists; missing paths
+// return ErrNotFound.
 func (p *S3Provider) Stat(ctx context.Context, remote string) (model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -829,6 +840,9 @@ func (p *S3Provider) Stat(ctx context.Context, remote string) (model.RemoteFile,
 	return model.RemoteFile{}, fmt.Errorf("%w: S3 object or prefix %s", model.ErrNotFound, remote)
 }
 
+// ReadRange reads up to length bytes at offset after stat-ing the object to
+// clamp the range. It handles both Partial Content responses and servers that
+// ignore Range and return the full object.
 func (p *S3Provider) ReadRange(ctx context.Context, remote string, offset, length int64) ([]byte, error) {
 	if offset < 0 || length < 0 {
 		return nil, fmt.Errorf("%w: invalid read range", model.ErrInvalidPath)
@@ -905,6 +919,10 @@ func (p *S3Provider) headObjectExists(ctx context.Context, key string) (bool, er
 	return false, err
 }
 
+// Upload writes an object to remote. Without overwrite it first checks for an
+// existing object and returns ErrAlreadyExists. Known sizes stream directly;
+// unknown sizes are buffered up to s3MaxUnknownUploadBytes and rejected with
+// ErrNotSupported beyond that bound.
 func (p *S3Provider) Upload(ctx context.Context, remote string, r io.Reader, size int64, overwrite bool) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -968,6 +986,9 @@ func (p *S3Provider) Upload(ctx context.Context, remote string, r io.Reader, siz
 	return s3StatusError("put object", resp)
 }
 
+// Mkdir creates a zero-byte directory marker at key+"/" with the
+// application/x-directory content type, returning ErrAlreadyExists if the
+// prefix already exists.
 func (p *S3Provider) Mkdir(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -1063,6 +1084,9 @@ func (p *S3Provider) deleteObjectsBatch(ctx context.Context, keys []string) erro
 	return nil
 }
 
+// Delete removes a single object or all keys under a directory prefix using
+// batched multi-object delete requests. The root cannot be deleted and reports
+// ErrNotSupported.
 func (p *S3Provider) Delete(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -1135,6 +1159,9 @@ func (p *S3Provider) copyOrMoveDir(ctx context.Context, src, dst string, move bo
 	return nil
 }
 
+// Move copies src to dst and then deletes the source; directories are copied
+// key-by-key and old keys removed after all copies succeed. Moving the root
+// is unsupported and moving a path onto itself is a no-op.
 func (p *S3Provider) Move(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -1157,6 +1184,9 @@ func (p *S3Provider) Move(ctx context.Context, src, dst string) error {
 	return p.deleteObject(ctx, srcKey)
 }
 
+// Copy duplicates a single object or every key under a directory prefix to
+// dst. Copying the root is unsupported and copying a path onto itself is a
+// no-op.
 func (p *S3Provider) Copy(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -1175,12 +1205,17 @@ func (p *S3Provider) Copy(ctx context.Context, src, dst string) error {
 	return p.copyObject(ctx, p.keyForRemote(src), p.keyForRemote(dst))
 }
 
+// Quota returns an unknown quota (-1 used, 0 total) because S3-compatible
+// buckets do not expose a portable usage API.
 func (p *S3Provider) Quota(ctx context.Context) (model.Quota, error) {
 	return model.Quota{Used: -1, Total: 0}, nil
 }
 
+// Search is not implemented for S3 and returns ErrNotSupported so callers
+// use the VFS fallback walk.
 func (p *S3Provider) Search(ctx context.Context, remote, query string, limit int) ([]model.RemoteFile, error) {
 	return nil, model.ErrNotSupported
 }
 
+// Close implements Provider; S3 providers hold no persistent resources.
 func (p *S3Provider) Close() error { return nil }

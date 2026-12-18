@@ -457,6 +457,8 @@ func (p *WebDAVProvider) propfind(ctx context.Context, remote, depth string) (*d
 
 // ------------------------------------------------------------------ Provider
 
+// Test verifies connectivity and credentials with a depth-0 PROPFIND on the
+// collection root, returning the configured username or server host.
 func (p *WebDAVProvider) Test(ctx context.Context) (string, error) {
 	if _, err := p.propfind(ctx, "/", "0"); err != nil {
 		return "", err
@@ -467,6 +469,8 @@ func (p *WebDAVProvider) Test(ctx context.Context) (string, error) {
 	return p.baseURL.Host, nil
 }
 
+// List returns direct children using a depth-1 PROPFIND, excluding the
+// collection response itself.
 func (p *WebDAVProvider) List(ctx context.Context, remote string) ([]model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	ms, err := p.propfind(ctx, remote, "1")
@@ -488,6 +492,8 @@ func (p *WebDAVProvider) List(ctx context.Context, remote string) ([]model.Remot
 	return out, nil
 }
 
+// Stat performs a depth-0 PROPFIND for remote, preferring the response whose
+// path matches remote and falling back to the first usable entry.
 func (p *WebDAVProvider) Stat(ctx context.Context, remote string) (model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	ms, err := p.propfind(ctx, remote, "0")
@@ -520,6 +526,9 @@ func (p *WebDAVProvider) Stat(ctx context.Context, remote string) (model.RemoteF
 	return model.RemoteFile{}, fmt.Errorf("%w: WebDAV stat %s", model.ErrNotFound, remote)
 }
 
+// ReadRange fetches up to length bytes at offset with an HTTP Range request,
+// draining and slicing full responses from servers that ignore Range and
+// returning an empty slice at EOF/unsatisfiable ranges.
 func (p *WebDAVProvider) ReadRange(ctx context.Context, remote string, offset, length int64) ([]byte, error) {
 	if offset < 0 || length < 0 {
 		return nil, fmt.Errorf("%w: invalid read range", model.ErrInvalidPath)
@@ -597,6 +606,9 @@ func (p *WebDAVProvider) objectExists(ctx context.Context, remote string) (bool,
 	return false, err
 }
 
+// Upload PUTs r to remote. Without overwrite it checks existence first and
+// also sends If-None-Match: * as a best-effort guard. Unknown sizes are
+// buffered to determine Content-Length; zero sizes send an empty body.
 func (p *WebDAVProvider) Upload(ctx context.Context, remote string, r io.Reader, size int64, overwrite bool) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -650,6 +662,8 @@ func (p *WebDAVProvider) Upload(ctx context.Context, remote string, r io.Reader,
 	return webDAVStatusError("PUT", resp)
 }
 
+// Mkdir creates a collection with MKCOL; the root and existing collection
+// paths report ErrAlreadyExists.
 func (p *WebDAVProvider) Mkdir(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -669,6 +683,8 @@ func (p *WebDAVProvider) Mkdir(ctx context.Context, remote string) error {
 	return webDAVStatusError("MKCOL", resp)
 }
 
+// Delete removes a file or collection with DELETE; the provider root cannot
+// be deleted and reports ErrNotSupported.
 func (p *WebDAVProvider) Delete(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -690,6 +706,8 @@ func (p *WebDAVProvider) absoluteURL(remote string) string {
 	return u.String()
 }
 
+// Move issues a MOVE request to the destination URL with Overwrite: F so
+// existing destinations are not replaced, and refuses to move the root.
 func (p *WebDAVProvider) Move(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -710,6 +728,8 @@ func (p *WebDAVProvider) Move(ctx context.Context, src, dst string) error {
 	return webDAVStatusError("MOVE", resp)
 }
 
+// Copy issues a depth-infinity COPY request with Overwrite: F and refuses to
+// copy the root.
 func (p *WebDAVProvider) Copy(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -731,12 +751,17 @@ func (p *WebDAVProvider) Copy(ctx context.Context, src, dst string) error {
 	return webDAVStatusError("COPY", resp)
 }
 
+// Quota returns an unknown quota (-1 used, 0 total) because WebDAV has no
+// standard quota property.
 func (p *WebDAVProvider) Quota(ctx context.Context) (model.Quota, error) {
 	return model.Quota{Used: -1, Total: 0}, nil
 }
 
+// Search is not implemented for WebDAV and returns ErrNotSupported so callers
+// use the VFS fallback walk.
 func (p *WebDAVProvider) Search(ctx context.Context, remote, query string, limit int) ([]model.RemoteFile, error) {
 	return nil, model.ErrNotSupported
 }
 
+// Close implements Provider; WebDAV providers hold no persistent resources.
 func (p *WebDAVProvider) Close() error { return nil }

@@ -1,3 +1,6 @@
+// Command skyfiles is the SkyFiles desktop application. It initializes the
+// data-root layout, binds the app service to a Wails window and system tray,
+// and ensures the background daemon is stopped on explicit application exit.
 package main
 
 import (
@@ -27,6 +30,8 @@ var appIcon []byte
 
 var quitting atomic.Bool
 
+// main prepares the data root, configures platform-specific WebView/cache
+// paths and the Wails window plus tray, and runs the desktop event loop.
 func main() {
 	layout := paths.New("")
 	if err := paths.Ensure(layout); err != nil {
@@ -135,6 +140,8 @@ func main() {
 	}
 }
 
+// setupTray builds the system tray menu with show/focus, background-mounts
+// status and explicit quit actions.
 func setupTray(app *application.App, window *application.WebviewWindow) {
 	tray := app.SystemTray.New()
 	if runtime.GOOS == "darwin" {

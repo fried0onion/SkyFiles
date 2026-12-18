@@ -15,26 +15,37 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/activity"
 	"github.com/fried0onion/SkyFiles/internal/cache"
 	"github.com/fried0onion/SkyFiles/internal/config"
 	"github.com/fried0onion/SkyFiles/internal/locks"
 	"github.com/fried0onion/SkyFiles/internal/media"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
+	"github.com/fried0onion/SkyFiles/internal/transfer"
 	"github.com/fried0onion/SkyFiles/internal/vfs"
 )
 
-// Engine is the combined operation layer.
+// Engine is the combined operation layer. It coordinates the unified VFS,
+// cross-surface lease manager, local cache, media service and transfer manager
+// behind one API, and tracks open file handles plus pending upload sessions.
 type Engine struct {
-	store  *config.Store
-	layout paths.Layout
-	vfs    *vfs.Vfs
-	locks  *locks.Manager
-	cache  *cache.Manager
-	media  *media.Service
+	store     *config.Store
+	layout    paths.Layout
+	vfs       *vfs.Vfs
+	locks     *locks.Manager
+	cache     *cache.Manager
+	media     *media.Service
+	activity  *activity.Tracker
+	transfers *transfer.Manager
 
 	mu      sync.Mutex
 	handles map[string]*handleState
+
+	uploadMu           sync.Mutex
+	uploadLeases       map[string]string // transfer upload session id -> lease id
+	uploadExpectedETag map[string]string // transfer upload session id -> expected remote ETag
+	uploadActivity     map[string]string // transfer upload session id -> activity record id
 
 	thumbMu        sync.Mutex
 	thumbsInflight map[string]*thumbCall
@@ -58,15 +69,28 @@ func New(store *config.Store) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	act, err := activity.NewTracker(layout, 0)
+	if err != nil {
+		return nil, err
+	}
+	tm, err := transfer.NewManager(layout)
+	if err != nil {
+		return nil, err
+	}
 	return &Engine{
-		store:          store,
-		layout:         layout,
-		vfs:            vfs.Open(store),
-		locks:          locks.NewManager(),
-		cache:          cacheMgr,
-		media:          media.New(layout),
-		handles:        map[string]*handleState{},
-		thumbsInflight: map[string]*thumbCall{},
+		store:              store,
+		layout:             layout,
+		vfs:                vfs.Open(store),
+		locks:              locks.NewManager(),
+		cache:              cacheMgr,
+		media:              media.New(layout),
+		activity:           act,
+		transfers:          tm,
+		handles:            map[string]*handleState{},
+		uploadLeases:       map[string]string{},
+		uploadExpectedETag: map[string]string{},
+		uploadActivity:     map[string]string{},
+		thumbsInflight:     map[string]*thumbCall{},
 	}, nil
 }
 
@@ -84,6 +108,13 @@ func (e *Engine) Cache() *cache.Manager { return e.cache }
 
 // Media returns the thumbnail/media service.
 func (e *Engine) Media() *media.Service { return e.media }
+
+// Activity returns the transfer progress/history tracker.
+func (e *Engine) Activity() *activity.Tracker { return e.activity }
+
+// Transfers returns the resumable transfer manager (downloads, staged uploads,
+// chunked upload sessions).
+func (e *Engine) Transfers() *transfer.Manager { return e.transfers }
 
 // Reload drops cached provider instances after account/settings changes and
 // refreshes cache limits from settings.
@@ -130,6 +161,11 @@ func (e *Engine) Close() error {
 	e.vfs.Close()
 	if err := e.cache.Close(); err != nil {
 		errs = append(errs, err)
+	}
+	if e.activity != nil {
+		if err := e.activity.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

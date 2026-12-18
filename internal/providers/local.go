@@ -30,6 +30,8 @@ func init() {
 	})
 }
 
+// LocalProvider exposes a directory on the local machine or a mounted
+// network share as a SkyFiles provider rooted at an absolute path.
 type LocalProvider struct {
 	root string
 }
@@ -94,6 +96,8 @@ func fileFromInfo(remote string, info os.FileInfo) model.RemoteFile {
 	return f
 }
 
+// Test verifies that the configured root directory exists and returns its
+// absolute path as the account label.
 func (p *LocalProvider) Test(ctx context.Context) (string, error) {
 	if _, err := os.Stat(p.root); err != nil {
 		return "", err
@@ -101,6 +105,9 @@ func (p *LocalProvider) Test(ctx context.Context) (string, error) {
 	return p.root, nil
 }
 
+// List returns direct children of remote, skipping symlinks so listings
+// cannot escape the configured root. It fails with ErrNotDir for files and
+// honors context cancellation between entries.
 func (p *LocalProvider) List(ctx context.Context, remote string) ([]model.RemoteFile, error) {
 	full, err := p.resolve(remote)
 	if err != nil {
@@ -137,6 +144,8 @@ func (p *LocalProvider) List(ctx context.Context, remote string) ([]model.Remote
 	return out, nil
 }
 
+// Stat returns metadata for remote within the local root. The root itself is
+// reported as a directory with an empty name.
 func (p *LocalProvider) Stat(ctx context.Context, remote string) (model.RemoteFile, error) {
 	full, err := p.resolve(remote)
 	if err != nil {
@@ -153,6 +162,8 @@ func (p *LocalProvider) Stat(ctx context.Context, remote string) (model.RemoteFi
 	return f, nil
 }
 
+// ReadRange returns up to length bytes from offset, clamping the range to the
+// file size and returning an empty slice at or beyond EOF.
 func (p *LocalProvider) ReadRange(ctx context.Context, remote string, offset, length int64) ([]byte, error) {
 	if offset < 0 || length < 0 {
 		return nil, model.ErrInvalidPath
@@ -187,6 +198,10 @@ func (p *LocalProvider) ReadRange(ctx context.Context, remote string, offset, le
 	return buf[:n], nil
 }
 
+// Upload streams r into a temporary file beside the destination and renames
+// it into place after syncing, so readers never observe partial content. It
+// rejects existing destinations unless overwrite is true, requires the parent
+// directory to exist, and maps OS errors to model sentinels.
 func (p *LocalProvider) Upload(ctx context.Context, remote string, r io.Reader, size int64, overwrite bool) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -244,6 +259,8 @@ func (p *LocalProvider) Upload(ctx context.Context, remote string, r io.Reader, 
 	return nil
 }
 
+// Mkdir creates a single directory below root; the root itself and existing
+// paths report ErrAlreadyExists.
 func (p *LocalProvider) Mkdir(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -259,6 +276,8 @@ func (p *LocalProvider) Mkdir(ctx context.Context, remote string) error {
 	return nil
 }
 
+// Delete removes a file or directory recursively. The provider root cannot be
+// deleted and reports ErrNotSupported.
 func (p *LocalProvider) Delete(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -277,6 +296,8 @@ func (p *LocalProvider) Delete(ctx context.Context, remote string) error {
 	return nil
 }
 
+// Move renames src to dst within the local root, returning ErrAlreadyExists
+// when dst already exists and refusing to move the root.
 func (p *LocalProvider) Move(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -302,6 +323,10 @@ func (p *LocalProvider) Move(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// Copy duplicates a file or directory tree within the local root without
+// overwriting an existing destination. Source symlinks report
+// ErrNotSupported; symlinks inside copied trees are skipped to avoid leaving
+// the root boundary.
 func (p *LocalProvider) Copy(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -384,6 +409,8 @@ func (p *LocalProvider) copyDir(ctx context.Context, src, dst string) error {
 	})
 }
 
+// Quota reports filesystem usage for the volume containing root. When statfs
+// is unavailable it returns -1 used/total with a nil error.
 func (p *LocalProvider) Quota(ctx context.Context) (model.Quota, error) {
 	st, err := statFS(p.root)
 	if err != nil {
@@ -392,6 +419,9 @@ func (p *LocalProvider) Quota(ctx context.Context) (model.Quota, error) {
 	return model.Quota{Used: st.Used, Total: st.Total}, nil
 }
 
+// Search performs a case-insensitive name search below remote, skipping
+// symlinks and stopping after limit matches (default 200). Cancellation stops
+// the walk and returns the context error.
 func (p *LocalProvider) Search(ctx context.Context, remote, query string, limit int) ([]model.RemoteFile, error) {
 	base, err := p.resolve(remote)
 	if err != nil {
@@ -437,6 +467,7 @@ func (p *LocalProvider) Search(ctx context.Context, remote, query string, limit 
 	return out, nil
 }
 
+// Close implements Provider; local providers hold no persistent resources.
 func (p *LocalProvider) Close() error { return nil }
 
 func mapOSError(err error) error {

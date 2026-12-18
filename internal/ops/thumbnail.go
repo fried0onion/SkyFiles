@@ -75,7 +75,8 @@ func extHintForProvider(mimeType string, data []byte, fallback string) string {
 
 // Thumbnail returns a single-tier 720p thumbnail for a file, generating and
 // caching it on demand. Concurrent requests for the same file/version share
-// one generation.
+// one generation. A transient provider preview is still normalized through the
+// local 720p ffmpeg tier, and range fetches avoid downloading whole videos.
 func (e *Engine) Thumbnail(ctx context.Context, path string) (data []byte, mime string, err error) {
 	p := model.NormalizePath(path)
 	if p == "/" {

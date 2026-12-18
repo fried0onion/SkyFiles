@@ -81,10 +81,23 @@ func TestGoogleDriveListStatReadUpload(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&meta)
 			createdName, _ = meta["name"].(string)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "new1"})
-		case strings.HasPrefix(r.URL.Path, "/upload/drive/v3/files/"):
-			uploadedID = strings.TrimPrefix(r.URL.Path, "/upload/drive/v3/files/")
+		case r.URL.Path == "/drive/v3/files/new1" && r.Method == http.MethodGet:
+			addJSON(w.Header())
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "new1", "name": "new.txt", "mimeType": "text/plain", "size": "5",
+				"md5Checksum": "76010858c8362d7302ef5f9436aa6639", "parents": []string{"root"},
+			})
+		case r.URL.Path == "/upload/drive/v3/files" && r.Method == http.MethodPost:
+			addJSON(w.Header())
+			var meta map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&meta)
+			createdName, _ = meta["name"].(string)
+			w.Header().Set("Location", "/upload/session/new1")
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case r.URL.Path == "/upload/session/new1" && r.Method == http.MethodPut:
 			b, _ := io.ReadAll(r.Body)
 			uploadedBody = string(b)
+			uploadedID = "new1"
 			addJSON(w.Header())
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": uploadedID})
 		case r.URL.Path == "/drive/v3/about":
@@ -137,6 +150,7 @@ func TestGoogleDriveListStatReadUpload(t *testing.T) {
 
 func TestDropboxOperations(t *testing.T) {
 	var uploadedBody, uploadedArg, createdFolder, movedTo string
+	var uploadedDone bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -159,9 +173,12 @@ func TestDropboxOperations(t *testing.T) {
 				Path string `json:"path"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&a)
-			if a.Path == "/a.txt" {
+			switch {
+			case a.Path == "/a.txt":
 				_ = json.NewEncoder(w).Encode(map[string]any{".tag": "file", "name": "a.txt", "path_display": "/a.txt", "id": "id:file", "size": 11, "content_hash": "chash", "server_modified": "2026-01-02T03:04:05Z"})
-			} else {
+			case a.Path == "/new.txt" && uploadedDone:
+				_ = json.NewEncoder(w).Encode(map[string]any{".tag": "file", "name": "new.txt", "path_display": "/new.txt", "id": "id:new", "size": 5, "content_hash": dbxTestContentHash([]byte("fresh")), "server_modified": "2026-01-02T03:04:05Z"})
+			default:
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error_summary": "path/not_found/..."})
 			}
@@ -169,11 +186,15 @@ func TestDropboxOperations(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}, "cursor": "c1", "has_more": false})
 		case r.URL.Path == "/2/users/get_current_account":
 			_ = json.NewEncoder(w).Encode(map[string]any{"email": "user@example.com"})
-		case r.URL.Path == "/content/2/files/upload":
+		case r.URL.Path == "/content/2/files/upload_session/start":
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "sess1"})
+		case r.URL.Path == "/content/2/files/upload_session/finish":
 			arg := r.Header.Get("Dropbox-API-Arg")
 			b, _ := io.ReadAll(r.Body)
 			uploadedArg, uploadedBody = arg, string(b)
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "new.txt"})
+			uploadedDone = true
+			_ = json.NewEncoder(w).Encode(map[string]any{".tag": "file", "name": "new.txt", "path_display": "/new.txt", "id": "id:new", "size": 5, "content_hash": dbxTestContentHash([]byte("fresh"))})
 		case r.URL.Path == "/2/files/create_folder_v2":
 			var a map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&a)
@@ -261,7 +282,21 @@ func TestDropboxOperations(t *testing.T) {
 func TestOneDriveOperations(t *testing.T) {
 	var uploadedBody string
 	var mkdirName string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/upload/new" && r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			uploadedBody = string(b)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "f3", "name": "new.txt", "size": len(b),
+				"lastModifiedDateTime": "2026-01-02T03:04:05Z", "eTag": "etag-f3",
+				"file": map[string]any{
+					"mimeType": "text/plain",
+					"hashes":   map[string]any{"sha1Hash": strings.ToUpper(odTestSHA1(b))},
+				},
+			})
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer tok" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -301,11 +336,13 @@ func TestOneDriveOperations(t *testing.T) {
 			http.NotFound(w, r)
 		case p == "/me/drive/root:/NewFolder" && r.Method == http.MethodGet:
 			http.NotFound(w, r)
-		case p == "/me/drive/root:/new.txt:/content" && r.Method == http.MethodPut:
-			b, _ := io.ReadAll(r.Body)
-			uploadedBody = string(b)
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(item("new.txt", "f3", false))
+		case p == "/me/drive/root:/new.txt:/createUploadSession" && r.Method == http.MethodPost:
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"uploadUrl":          srv.URL + "/upload/new",
+				"expirationDateTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				"nextExpectedRanges": []string{"0-"},
+			})
 		case p == "/me/drive/root/children" && r.Method == http.MethodPost:
 			var a map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&a)

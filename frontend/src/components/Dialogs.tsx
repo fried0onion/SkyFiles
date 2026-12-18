@@ -21,6 +21,7 @@ import { FileGlyph } from './FileItems';
 import { Modal } from './Modal';
 import { ProviderGlyph } from './ProviderGlyph';
 import { Thumbnail } from './Thumbnail';
+import { VideoPlayer } from './VideoPlayer';
 
 /* ------------------------------------------------------------------ */
 /* New folder                                                          */
@@ -464,6 +465,7 @@ export function Lightbox() {
     if (!file) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.fullscreenElement) return;
         e.preventDefault();
         e.stopPropagation();
         closeRef.current();
@@ -479,12 +481,21 @@ export function Lightbox() {
 
   if (!file || modal?.type !== 'lightbox') return null;
 
+  const isVideo = file.preview?.art === 'video';
+  const videoSubtitle = [
+    file.accountName,
+    file.playback?.videoCodec,
+    isVideo ? 'in-app player' : 'local 720p thumbnail',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return createPortal(
     <div
-      className="lightbox"
+      className={cx('lightbox', isVideo && 'lightbox--video')}
       role="dialog"
       aria-modal="true"
-      aria-label={`${file.name} full-screen preview`}
+      aria-label={isVideo ? `${file.name} in-app video player` : `${file.name} full-screen preview`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeModal();
       }}
@@ -496,9 +507,7 @@ export function Lightbox() {
           </span>
           <div className="lightbox-title-text">
             <strong>{file.name}</strong>
-            <span>
-              {file.accountName} · local 720p thumbnail
-            </span>
+            <span>{videoSubtitle}</span>
           </div>
         </div>
         <div className="lightbox-actions">
@@ -513,15 +522,21 @@ export function Lightbox() {
           </button>
         </div>
       </div>
-      <div className="lightbox-stage">
-        <div className="lightbox-art">
-          <Thumbnail file={file} />
+      {isVideo ? (
+        <div className="lightbox-stage lightbox-stage--video">
+          <VideoPlayer file={file} />
         </div>
-        <p className="lightbox-caption">
-          Full-screen preview. In the desktop app the original file loads from {file.accountName} on demand — this browser demo shows the
-          generated local artwork.
-        </p>
-      </div>
+      ) : (
+        <div className="lightbox-stage">
+          <div className="lightbox-art">
+            <Thumbnail file={file} />
+          </div>
+          <p className="lightbox-caption">
+            Full-screen preview. In the desktop app the original file loads from {file.accountName} on demand — this browser demo shows the
+            generated local artwork.
+          </p>
+        </div>
+      )}
     </div>,
     document.body,
   );

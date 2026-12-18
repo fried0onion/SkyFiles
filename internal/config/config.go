@@ -25,26 +25,48 @@ import (
 )
 
 const (
-	configVersion  = 1
-	GiB            = int64(1024 * 1024 * 1024)
-	DefaultCache   = 10 * GiB
-	DefaultThumbs  = 1 * GiB
+	configVersion = 1
+	// GiB is the number of bytes in one gibibyte, used by cache defaults.
+	GiB = int64(1024 * 1024 * 1024)
+	// DefaultCache is the default content cache size limit.
+	DefaultCache = 10 * GiB
+	// DefaultThumbs is the default thumbnail cache size limit.
+	DefaultThumbs = 1 * GiB
+	// DefaultMinFree is the free-space reserve that cache eviction must leave
+	// available on the data-root volume.
 	DefaultMinFree = 2 * GiB
+	// DefaultHotDays is how many days downloaded content stays hot before
+	// becoming eligible for eviction.
 	DefaultHotDays = 14
 )
 
 // Settings are the user-configurable cache and behaviour settings.
 type Settings struct {
-	CacheLimitBytes     int64  `json:"cacheLimitBytes"`
-	ThumbnailLimitBytes int64  `json:"thumbnailLimitBytes"`
-	HotRetentionDays    int    `json:"hotRetentionDays"`
-	MinFreeBytes        int64  `json:"minFreeBytes"`
-	MountBase           string `json:"mountBase"`
-	Theme               string `json:"theme"` // system | light | dark
-	AutoStart           bool   `json:"autoStart"`
-	ThumbnailsEnabled   bool   `json:"thumbnailsEnabled"`
-	ReduceTransparency  bool   `json:"reduceTransparency"`
-	MountOnlyTray       bool   `json:"mountOnlyTray"`
+	// CacheLimitBytes and ThumbnailLimitBytes bound the content cache and the
+	// thumbnail cache inside it; ThumbnailLimitBytes must not exceed the total
+	// cache limit.
+	CacheLimitBytes     int64 `json:"cacheLimitBytes"`
+	ThumbnailLimitBytes int64 `json:"thumbnailLimitBytes"`
+	// HotRetentionDays controls how long recently used content remains hot,
+	// while MinFreeBytes is the free-space reserve eviction must preserve.
+	HotRetentionDays int   `json:"hotRetentionDays"`
+	MinFreeBytes     int64 `json:"minFreeBytes"`
+	// MountBase is the directory under which virtual drives are mounted.
+	MountBase string `json:"mountBase"`
+	// Theme is "system", "light" or "dark" for the application window.
+	Theme string `json:"theme"`
+	// AutoStart controls launch at login.
+	AutoStart bool `json:"autoStart"`
+	// ThumbnailsEnabled controls local preview generation and
+	// ReduceTransparency requests opaque window materials.
+	ThumbnailsEnabled  bool `json:"thumbnailsEnabled"`
+	ReduceTransparency bool `json:"reduceTransparency"`
+	// MountOnlyTray prefers running mounts from the tray without a visible
+	// main window.
+	MountOnlyTray bool `json:"mountOnlyTray"`
+	// VideoPlayerEngine selects playback strategy: auto (OS/WebView with
+	// in-app fallback), mpv, or transcode.
+	VideoPlayerEngine string `json:"videoPlayerEngine"`
 }
 
 type fileData struct {
@@ -84,6 +106,7 @@ func DefaultSettings() Settings {
 		ThumbnailsEnabled:   true,
 		ReduceTransparency:  false,
 		MountOnlyTray:       true,
+		VideoPlayerEngine:   "auto",
 	}
 }
 
@@ -160,6 +183,9 @@ func (s *Store) load() error {
 		}
 		if d.Settings.Theme == "" {
 			d.Settings.Theme = "system"
+		}
+		if d.Settings.VideoPlayerEngine == "" {
+			d.Settings.VideoPlayerEngine = "auto"
 		}
 		// New fields default to enabled when absent from older config files.
 		rawText := string(raw)
@@ -398,14 +424,29 @@ func (s *Store) UpdateAccount(id string, name *string, cfg, credentials map[stri
 	if cfg != nil {
 		acc.Config = cloneMap(cfg)
 	}
+	prevVault, hadPrevVault := s.vault.Items[acc.ID]
+	restoreVault := func() {
+		if credentials == nil {
+			return
+		}
+		if hadPrevVault {
+			s.vault.Items[acc.ID] = prevVault
+		} else {
+			delete(s.vault.Items, acc.ID)
+		}
+		_ = s.saveVaultLocked()
+	}
 	if credentials != nil {
 		if err := s.setSecretLocked(acc.ID, credentials); err != nil {
+			restoreVault()
 			return model.Account{}, err
 		}
-		// Re-apply previous secrets on config save failure is handled below.
 	}
 	if err := s.saveLocked(); err != nil {
 		s.data.Accounts[idx] = prev
+		// Keep account metadata and vault entries transactional: if the config
+		// write failed, restore the previous credential entry as well.
+		restoreVault()
 		return model.Account{}, err
 	}
 	return cloneAccount(*acc), nil
@@ -549,6 +590,14 @@ func (s *Store) SaveSettings(in Settings) (Settings, error) {
 	if in.Theme == "" {
 		in.Theme = "system"
 	}
+	switch in.VideoPlayerEngine {
+	case "", "auto", "mpv", "transcode":
+		if in.VideoPlayerEngine == "" {
+			in.VideoPlayerEngine = "auto"
+		}
+	default:
+		return Settings{}, errors.New("video player engine must be auto, mpv or transcode")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := s.data.Settings
@@ -560,8 +609,9 @@ func (s *Store) SaveSettings(in Settings) (Settings, error) {
 	return in, nil
 }
 
-// SessionToken returns a random token stored in the vault under a special key.
-// It is used by the daemon/client pair and regenerated for every daemon run.
+// ResetDaemonToken generates a fresh random 256-bit hex token for the
+// daemon/client pair. It is not persisted; the caller writes it into
+// runtime/daemon.json for each daemon run.
 func (s *Store) ResetDaemonToken() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {

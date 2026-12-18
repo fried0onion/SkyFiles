@@ -6,6 +6,7 @@ import './styles/shell.css';
 import './styles/files.css';
 import './styles/overlays.css';
 import './styles/pages.css';
+import './styles/activity.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -72,6 +72,8 @@ func cmdOAuth(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+// asAPIError type-asserts err to *daemon.APIError and stores it in target,
+// reporting whether the assertion succeeded.
 func asAPIError(err error, target **daemon.APIError) bool {
 	if e, ok := err.(*daemon.APIError); ok {
 		*target = e

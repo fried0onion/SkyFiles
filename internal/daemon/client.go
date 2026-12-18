@@ -18,7 +18,8 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
 
-// Client talks to a running skyfilesd daemon.
+// Client talks to a running skyfilesd daemon over its loopback HTTP JSON API,
+// authenticating each call with the per-run bearer token from DaemonInfo.
 type Client struct {
 	baseURL string
 	token   string
@@ -26,7 +27,9 @@ type Client struct {
 	info    model.DaemonInfo
 }
 
-// NewClient creates a client for an existing daemon connection.
+// NewClient creates a client for an existing daemon connection using info's
+// loopback URL and bearer token. The HTTP timeout is intentionally zero so
+// long-running calls can be bounded by each call's context instead.
 func NewClient(info model.DaemonInfo) *Client {
 	return &Client{
 		baseURL: info.URL,
@@ -39,7 +42,9 @@ func NewClient(info model.DaemonInfo) *Client {
 // Info returns the connection info the client was created with.
 func (c *Client) Info() model.DaemonInfo { return c.info }
 
-// Discover reads runtime/daemon.json and verifies that the daemon is alive.
+// Discover reads runtime/daemon.json from layout and verifies via GET /health
+// that the daemon is alive. Missing, malformed or unresponsive discovery data
+// returns an error wrapping model.ErrUnavailable.
 func Discover(layout paths.Layout) (*Client, model.DaemonInfo, error) {
 	infoPath := filepath.Join(layout.Runtime, "daemon.json")
 	raw, err := os.ReadFile(infoPath)
@@ -192,7 +197,9 @@ func findDaemonBinary() string {
 	return ""
 }
 
-// Stop asks the daemon to shut down and waits until it stops responding.
+// Stop asks the daemon to shut down and waits until it stops responding. It is
+// a no-op when no daemon is running and returns once discovery fails or ctx
+// expires.
 func Stop(ctx context.Context, layout paths.Layout) error {
 	client, _, err := Discover(layout)
 	if err != nil {

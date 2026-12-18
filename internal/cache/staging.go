@@ -136,7 +136,10 @@ func (m *Manager) reconcileStagingLocked() bool {
 	return changed
 }
 
-// CreateStaging reserves a new empty staging file and records its metadata.
+// CreateStaging reserves a new empty staging file beneath layout.Staging and
+// records its metadata both in the in-memory index and as a per-entry journal
+// so it can be recovered after a crash. The leaseID links the dirty staging
+// data to its owning lease when one exists.
 func (m *Manager) CreateStaging(accountID, path string, leaseID string) (string, error) {
 	path = normalizePath(path)
 	m.mu.Lock()
@@ -237,8 +240,9 @@ func (m *Manager) UpdateStagingSize(id string, size int64) error {
 	return m.writeIndexLocked()
 }
 
-// DiscardStaging deletes a staging entry and its files. Unknown ids are a
-// no-op.
+// DiscardStaging deletes a staging entry, its .part data and its metadata
+// journal. Unknown IDs are a no-op, and invalid IDs return an invalid-path
+// error.
 func (m *Manager) DiscardStaging(id string) error {
 	if !validStagingID(id) {
 		return &model.PathError{Op: "discard staging", Path: id, Err: model.ErrInvalidPath}

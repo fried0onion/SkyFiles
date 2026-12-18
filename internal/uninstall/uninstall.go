@@ -38,31 +38,46 @@ var ErrDirtyStaging = errors.New("unsaved edits are pending upload")
 
 // DirtyStagingError lists pending edits that block destructive cleanup.
 type DirtyStagingError struct {
+	// Files are the discovered unsaved staging entries that blocked cleanup.
 	Files []model.RecoveryFile
 }
 
+// Error implements the error interface and reports how many pending files
+// must be resolved before cleanup can proceed.
 func (e *DirtyStagingError) Error() string {
 	return fmt.Sprintf("cannot delete local data: %d file(s) have unsaved edits awaiting upload; upload, export, or discard them first", len(e.Files))
 }
 
+// Unwrap returns ErrDirtyStaging so errors.Is(err, ErrDirtyStaging) matches.
 func (e *DirtyStagingError) Unwrap() error { return ErrDirtyStaging }
 
 // Item describes one top-level part of the data root.
 type Item struct {
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Bytes  int64  `json:"bytes"`
-	Action string `json:"action"` // "delete" | "keep"
-	Kind   string `json:"kind"`   // cache | offline | settings | staging | logs | temp | runtime | updates | data | other
+	// Name and Path identify the top-level entry; Bytes is its recursive size.
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+	// Action is "delete" or "keep" for the requested mode, and Kind classifies
+	// the entry (cache, offline, settings, staging, logs, temp, runtime,
+	// updates, data, or other).
+	Action string `json:"action"`
+	Kind   string `json:"kind"`
 }
 
 // Plan is a preview of what an uninstall will do.
 type Plan struct {
-	Root        string                     `json:"root"`
-	Mode        Mode                       `json:"mode"`
-	Items       []Item                     `json:"items"`
-	TotalBytes  int64                      `json:"totalBytes"`
-	ReclaimSize int64                      `json:"reclaimBytes"`
+	// Root is the data root being inspected and Mode is the requested cleanup.
+	Root string `json:"root"`
+	Mode Mode   `json:"mode"`
+	// Items lists each top-level entry with its size and planned action.
+	Items []Item `json:"items"`
+	// TotalBytes is the combined size of all items; ReclaimSize is the portion
+	// that would be deleted in this mode.
+	TotalBytes  int64 `json:"totalBytes"`
+	ReclaimSize int64 `json:"reclaimBytes"`
+	// Staging contains unsaved edits that block destructive modes unless the
+	// caller forces cleanup; Integration lists external OS side effects to
+	// remove; Warnings holds non-fatal preview notes.
 	Staging     []model.RecoveryFile       `json:"staging"`
 	Integration []model.OSIntegrationEntry `json:"integration"`
 	Warnings    []string                   `json:"warnings,omitempty"`
@@ -70,9 +85,14 @@ type Plan struct {
 
 // Result summarizes a completed cleanup.
 type Result struct {
-	Mode               Mode     `json:"mode"`
-	FreedBytes         int64    `json:"freedBytes"`
-	RemovedRoot        bool     `json:"removedRoot"`
+	// Mode is the cleanup mode that was executed.
+	Mode Mode `json:"mode"`
+	// FreedBytes is the reclaimed size and RemovedRoot reports whether the
+	// entire data root was deleted.
+	FreedBytes  int64 `json:"freedBytes"`
+	RemovedRoot bool  `json:"removedRoot"`
+	// RemovedItems and RemovedIntegration identify paths and side effects that
+	// were removed; Warnings records failures that did not stop cleanup.
 	RemovedItems       []string `json:"removedItems"`
 	RemovedIntegration []string `json:"removedIntegration"`
 	Warnings           []string `json:"warnings,omitempty"`

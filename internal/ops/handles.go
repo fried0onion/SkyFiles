@@ -10,23 +10,39 @@ import (
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/model"
+	"github.com/fried0onion/SkyFiles/internal/providers"
+	"github.com/fried0onion/SkyFiles/internal/transfer"
 )
 
 // Handle is the public view of an open read or write session on a file.
 type Handle struct {
-	ID        string
-	Path      string
+	// ID is the unique handle identifier used by read/write/flush calls.
+	ID string
+	// Path is the normalized unified VFS path.
+	Path string
+	// AccountID identifies the account that owns Path.
 	AccountID string
-	Mode      string
-	Size      int64
-	Version   string
-	ETag      string
-	LeaseID   string
-	Dirty     bool
+	// Mode is "r" for read-only handles or "w" for write handles.
+	Mode string
+	// Size is the current logical size in bytes, including unflushed writes.
+	Size int64
+	// Version is the remote version observed when the handle was opened.
+	Version string
+	// ETag is the provider ETag observed when the handle was opened, if any.
+	ETag string
+	// LeaseID is the cross-surface lease held while the handle is open.
+	LeaseID string
+	// Dirty reports whether the write handle has unsaved staged changes.
+	Dirty bool
+	// StagingID is the cache staging entry holding unflushed writes; empty for
+	// read handles and after a successful flush.
 	StagingID string
-	Surface   string
+	// Surface identifies the originating client surface.
+	Surface string
+	// SessionID identifies the owning client session.
 	SessionID string
-	Owner     string
+	// Owner is the human-readable holder label shown in lease conflicts.
+	Owner string
 }
 
 type handleState struct {
@@ -536,16 +552,48 @@ func (e *Engine) flushLocked(ctx context.Context, h *handleState) (model.RemoteF
 		return model.RemoteFile{}, pathError("flush", h.Path, err)
 	}
 	actualSize := st.Size()
-	f, err := os.Open(partPath)
+	acc, remotePath, err := e.vfs.Resolve(h.Path)
 	if err != nil {
 		return model.RemoteFile{}, pathError("flush", h.Path, err)
 	}
-	uploadErr := e.vfs.Upload(ctx, h.Path, f, actualSize, true)
-	_ = f.Close()
+	prov, err := e.vfs.Provider(h.AccountID)
+	if err != nil {
+		return model.RemoteFile{}, pathError("flush", h.Path, err)
+	}
+	protocol := "single+verified"
+	if _, ok := prov.(providers.ResumableUploader); ok {
+		protocol = "multipart/resumable"
+	}
+	rec := e.activity.Start(model.TransferRecord{
+		Kind:        "upload",
+		AccountID:   h.AccountID,
+		AccountName: acc.Name,
+		RemotePath:  h.Path,
+		Name:        model.BaseName(h.Path),
+		LocalPath:   partPath,
+		TotalBytes:  actualSize,
+		Protocol:    protocol,
+	})
+	uploadRes, uploadErr := e.transfers.UploadStaged(ctx, prov, partPath, transfer.UploadStagedOptions{
+		AccountID:    h.AccountID,
+		RemotePath:   remotePath,
+		Size:         actualSize,
+		Overwrite:    true,
+		ExpectedETag: h.ETag,
+		OnProgress: func(done, total int64) {
+			e.activity.Progress(rec.ID, done)
+		},
+	})
 	if uploadErr != nil {
+		if errors.Is(uploadErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			e.activity.Cancel(rec.ID)
+		} else {
+			e.activity.Fail(rec.ID, uploadErr.Error())
+		}
 		// Leave staging dirty and intact so the caller can retry or recover.
 		return model.RemoteFile{}, pathError("flush", h.Path, uploadErr)
 	}
+	e.activity.Complete(rec.ID, uploadRes.Verified, uploadRes.SHA256, uploadRes.Verification, uploadRes.Resumed)
 	newF, err := e.vfs.Stat(ctx, h.Path)
 	if err != nil {
 		return model.RemoteFile{}, pathError("flush", h.Path, err)
@@ -570,7 +618,10 @@ func (e *Engine) flushLocked(ctx context.Context, h *handleState) (model.RemoteF
 	return newF, nil
 }
 
-// Flush saves a dirty write handle to the provider immediately.
+// Flush saves a dirty write handle to the provider immediately. On failure the
+// handle, its lease and any dirty staging data remain intact so the save can
+// be retried; a successful flush promotes the staged bytes into the hot cache
+// and keeps the handle open on the new remote version.
 func (e *Engine) Flush(ctx context.Context, handleID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -583,7 +634,8 @@ func (e *Engine) Flush(ctx context.Context, handleID string) error {
 }
 
 // CloseHandle flushes a dirty write handle (keeping it open on failure so the
-// caller can retry) and then releases its lease and handle.
+// caller can retry) and then releases its lease and handle. Staging is only
+// discarded after a successful flush.
 func (e *Engine) CloseHandle(ctx context.Context, handleID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -615,7 +667,8 @@ func (e *Engine) CloseHandle(ctx context.Context, handleID string) error {
 	return firstErr
 }
 
-// AbortHandle discards a handle without uploading anything.
+// AbortHandle discards a handle without uploading anything, discards its
+// staging file and releases its lease.
 func (e *Engine) AbortHandle(handleID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

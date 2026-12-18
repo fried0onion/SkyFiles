@@ -17,7 +17,9 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
 
-// Vfs routes unified paths to provider implementations.
+// Vfs routes unified paths under /<alias>/... to lazily opened provider
+// implementations. The unified root lists configured accounts as virtual
+// folders, and instantiated providers stay cached until Close or Reload.
 type Vfs struct {
 	store *config.Store
 
@@ -55,9 +57,10 @@ func UnifiedPath(alias, remote string) string {
 	return "/" + alias + remote
 }
 
-// Resolve splits a unified path into account and provider-relative path.
-// For the virtual root it returns ErrNotFound? No: callers needing root must
-// check IsRoot first.
+// Resolve splits a unified path into its account and provider-relative path.
+// The virtual root "/" resolves to a zero Account and provider path "/" with a
+// nil error, so callers handling root must check IsRoot or an empty Account.ID.
+// Unknown aliases return ErrNotFound.
 func (v *Vfs) Resolve(p string) (model.Account, string, error) {
 	p = model.NormalizePath(p)
 	if p == "/" {
@@ -79,7 +82,8 @@ func IsRoot(p string) bool { return model.NormalizePath(p) == "/" }
 // Accounts lists configured accounts.
 func (v *Vfs) Accounts() []model.Account { return v.store.Accounts() }
 
-// Provider returns the (lazily created) provider instance for an account.
+// Provider returns the cached provider instance for an account, creating it
+// lazily from stored config and decrypted credentials on first use.
 func (v *Vfs) Provider(accountID string) (providers.Provider, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

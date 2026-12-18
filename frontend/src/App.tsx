@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { ActivityBar } from './components/ActivityBar';
 import { AddCloudModal } from './components/AddCloudModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu } from './components/ContextMenu';
@@ -36,6 +37,7 @@ function AppShell() {
     loc,
     searchActive,
     inspectorOpen,
+    inspectorTab,
     modal,
     paletteOpen,
     contextMenu,
@@ -79,7 +81,7 @@ function AppShell() {
   if (!booted) return <BootSplash />;
 
   const inspectorView = loc.view === 'files' || loc.view === 'favorites';
-  const showInspector = inspectorOpen && inspectorView;
+  const showInspector = inspectorOpen && (inspectorView || inspectorTab === 'transfers');
 
   return (
     <>
@@ -108,6 +110,7 @@ function AppShell() {
           </main>
           {showInspector ? <Inspector /> : null}
         </div>
+        <ActivityBar />
       </div>
 
       <Toasts />

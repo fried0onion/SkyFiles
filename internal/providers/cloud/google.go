@@ -3,6 +3,8 @@ package cloud
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,10 @@ var (
 	googleAPIBase    = "https://www.googleapis.com/drive/v3"
 	googleUploadBase = "https://www.googleapis.com/upload/drive/v3"
 	googleTokenURL   = "https://oauth2.googleapis.com/token"
+	// googleUploadChunkSize is the resumable upload chunk size. It defaults to
+	// 8 MiB (a multiple of Google's required 256 KiB granularity) and is a
+	// variable so tests can use a tiny chunk size.
+	googleUploadChunkSize int64 = 8 << 20
 )
 
 func init() {
@@ -53,11 +59,14 @@ func init() {
 
 // GoogleDrive implements Provider for Google Drive v3.
 type GoogleDrive struct {
-	ts     *tokenSource
-	hc     *http.Client
-	mu     sync.Mutex
-	cache  map[string]googleFile
-	pathID map[string]string
+	ts          *tokenSource
+	hc          *http.Client
+	mu          sync.Mutex
+	cache       map[string]googleFile
+	pathID      map[string]string
+	accountID   string
+	accountName string
+	provider    string
 }
 
 type googleFile struct {
@@ -68,6 +77,7 @@ type googleFile struct {
 	ModifiedTime  string   `json:"modifiedTime"`
 	CreatedTime   string   `json:"createdTime"`
 	MD5Checksum   string   `json:"md5Checksum"`
+	ETag          string   `json:"etag"`
 	ThumbnailLink string   `json:"thumbnailLink"`
 	Parents       []string `json:"parents"`
 	Trashed       bool     `json:"trashed"`
@@ -90,7 +100,11 @@ func newGoogleDrive(account model.Account, secrets map[string]string) (providers
 	}
 	cfg := buildOAuthConfig(googleTokenURL, account.Config["client_id"], secrets["client_secret"], []string{"https://www.googleapis.com/auth/drive"})
 	hc := newHTTPClient()
-	return &GoogleDrive{ts: newTokenSource(cfg, secrets["refresh_token"], hc), hc: hc, cache: map[string]googleFile{}, pathID: map[string]string{}}, nil
+	return &GoogleDrive{
+		ts: newTokenSource(cfg, secrets["refresh_token"], hc), hc: hc,
+		cache: map[string]googleFile{}, pathID: map[string]string{},
+		accountID: account.ID, accountName: account.Name, provider: account.Provider,
+	}, nil
 }
 
 func (g *GoogleDrive) do(ctx context.Context, method, rawURL string, body io.Reader, contentType string, contentLength int64) (*http.Response, error) {
@@ -347,6 +361,8 @@ func (g *GoogleDrive) invalidate() {
 	g.mu.Unlock()
 }
 
+// Test calls the Drive about endpoint and returns the authenticated user's
+// email, display name or a generic label.
 func (g *GoogleDrive) Test(ctx context.Context) (string, error) {
 	resp, err := g.do(ctx, http.MethodGet, googleAPIBase+"/about?fields=user(emailAddress,displayName)", nil, "", -1)
 	if err != nil {
@@ -374,6 +390,8 @@ func (g *GoogleDrive) Test(ctx context.Context) (string, error) {
 	return "Google Drive", nil
 }
 
+// List returns non-trashed direct children of remote from the resolved Drive
+// folder, sorting folders before files and names case-insensitively.
 func (g *GoogleDrive) List(ctx context.Context, remote string) ([]model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	folder, err := g.resolve(ctx, remote)
@@ -403,6 +421,8 @@ func (g *GoogleDrive) List(ctx context.Context, remote string) ([]model.RemoteFi
 	return out, nil
 }
 
+// Stat resolves remote in the Drive hierarchy and returns normalized metadata;
+// the provider root is always a synthetic folder.
 func (g *GoogleDrive) Stat(ctx context.Context, remote string) (model.RemoteFile, error) {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -416,6 +436,9 @@ func (g *GoogleDrive) Stat(ctx context.Context, remote string) (model.RemoteFile
 	return googleToRemote(model.ParentPath(remote), f), nil
 }
 
+// ReadRange downloads up to length bytes at offset from a binary file using a
+// Range request. Google-native Docs/Sheets/Slides return ErrNotSupported because
+// they must be exported first.
 func (g *GoogleDrive) ReadRange(ctx context.Context, remote string, offset, length int64) ([]byte, error) {
 	if offset < 0 || length < 0 {
 		return nil, model.ErrInvalidPath
@@ -497,6 +520,9 @@ func (g *GoogleDrive) parentForNew(ctx context.Context, remote string) (string, 
 	return parent.ID, name, nil
 }
 
+// Upload writes r to remote using Google's native resumable upload protocol
+// and verifies the completed remote file's size and MD5. It is a thin wrapper
+// around ResumableUpload for callers that only need an error result.
 func (g *GoogleDrive) Upload(ctx context.Context, remote string, r io.Reader, size int64, overwrite bool) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -505,86 +531,859 @@ func (g *GoogleDrive) Upload(ctx context.Context, remote string, r io.Reader, si
 	if err := model.ValidateName(model.BaseName(remote)); err != nil {
 		return err
 	}
-	parentID, name, err := g.parentForNew(ctx, remote)
-	if err != nil {
-		return err
-	}
-	existing, findErr := g.resolve(ctx, remote)
-	exists := findErr == nil
-	if exists {
-		if existing.isDir() {
-			return model.ErrAlreadyExists
-		}
-		if !overwrite {
-			return model.ErrAlreadyExists
-		}
-	} else if !errors.Is(findErr, model.ErrNotFound) {
-		return findErr
-	}
-
-	// A retryable in-memory copy is only used when the body isn't seekable.
-	var body io.Reader = r
-	var buf []byte
-	seeker, seekable := r.(io.Seeker)
-	if !seekable {
-		data, readErr := io.ReadAll(r)
-		if readErr != nil {
-			return readErr
-		}
-		buf = data
-		body = bytes.NewReader(buf)
-		size = int64(len(buf))
-		seeker = bytes.NewReader(buf)
-	}
-	mimeType := guessMime(name, "")
-	var fileID string
-	if exists {
-		fileID = existing.ID
+	var src io.ReaderAt
+	actualSize := size
+	if ra, ok := r.(io.ReaderAt); ok && size >= 0 {
+		src = ra
 	} else {
-		meta, _ := json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
-		resp, err := g.do(ctx, http.MethodPost, googleAPIBase+"/files?fields=id&supportsAllDrives=true", bytes.NewReader(meta), "application/json", int64(len(meta)))
+		data, err := io.ReadAll(r)
 		if err != nil {
 			return err
 		}
-		if resp.StatusCode != 200 && resp.StatusCode != 201 {
-			err := googleHTTPError(resp)
-			_ = resp.Body.Close()
-			return err
-		}
-		var created struct {
-			ID string `json:"id"`
-		}
-		err = decodeJSON(resp, &created)
-		_ = resp.Body.Close()
-		if err != nil {
-			return err
-		}
-		fileID = created.ID
+		src = bytes.NewReader(data)
+		actualSize = int64(len(data))
 	}
-	uploadURL := googleUploadBase + "/files/" + url.PathEscape(fileID) + "?uploadType=media&supportsAllDrives=true"
-	resp, err := g.do(ctx, http.MethodPatch, uploadURL, body, mimeType, size)
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(src, 0, actualSize))
 	if err != nil {
-		if !exists {
-			_ = g.Delete(ctx, remote)
-		}
 		return err
 	}
-	if resp.StatusCode != 200 && resp.StatusCode != 201 {
+	if n != actualSize {
+		return fmt.Errorf("%w: source ended after %d of %d bytes", model.ErrIntegrity, n, actualSize)
+	}
+	sha := fmt.Sprintf("%x", h.Sum(nil))
+	_, err = g.ResumableUpload(ctx, src, providers.ResumableUploadOptions{
+		Path:      remote,
+		Size:      actualSize,
+		Overwrite: overwrite,
+		SHA256:    sha,
+		OnCheckpoint: func([]byte) error {
+			return nil
+		},
+	})
+	return err
+}
+
+const (
+	googleUploadCheckpointVersion = 1
+	googleUploadMetaFields        = "id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,parents,thumbnailLink"
+	googleHTTPResumeIncomplete    = 308
+)
+
+type googleUploadCheckpoint struct {
+	Version    int       `json:"version"`
+	Path       string    `json:"path"`
+	Size       int64     `json:"size"`
+	SHA256     string    `json:"sha256"`
+	FileID     string    `json:"fileId,omitempty"`
+	SessionURI string    `json:"sessionUri"`
+	CreatedAt  time.Time `json:"createdAt"`
+	IsUpdate   bool      `json:"isUpdate"`
+}
+
+type googleChunkResult struct {
+	acked     int64
+	completed bool
+	fileID    string
+	expired   bool
+}
+
+type googleSessionStatus struct {
+	offset    int64
+	completed bool
+	fileID    string
+	expired   bool
+}
+
+// decodeGoogleCheckpoint parses and validates a persisted Google resumable
+// checkpoint, rejecting unknown versions and missing session/path data.
+func decodeGoogleCheckpoint(data []byte) (googleUploadCheckpoint, bool) {
+	var cp googleUploadCheckpoint
+	if err := json.Unmarshal(data, &cp); err != nil {
+		return googleUploadCheckpoint{}, false
+	}
+	if cp.Version != googleUploadCheckpointVersion || cp.Path == "" || cp.Size < 0 || cp.SessionURI == "" {
+		return googleUploadCheckpoint{}, false
+	}
+	return cp, true
+}
+
+// googleParseRangeOffset parses a Drive Range response header (bytes=0-N) into
+// the next byte offset, returning 0 when absent or malformed.
+func googleParseRangeOffset(header string) int64 {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if len(header) >= len("bytes=") && strings.EqualFold(header[:len("bytes=")], "bytes=") {
+		header = header[len("bytes="):]
+	}
+	if i := strings.IndexByte(header, '/'); i >= 0 {
+		header = header[:i]
+	}
+	parts := strings.SplitN(header, "-", 2)
+	if len(parts) != 2 {
+		return 0
+	}
+	last, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+	if err != nil || last < 0 {
+		return 0
+	}
+	return last + 1
+}
+
+// googleChecksumETag returns a stable version token for a Drive file,
+// preferring the MD5 checksum over ETag, ID+modifiedTime, or the file ID.
+func googleChecksumETag(f googleFile) string {
+	if f.MD5Checksum != "" {
+		return f.MD5Checksum
+	}
+	if f.ETag != "" {
+		return f.ETag
+	}
+	if f.ID == "" {
+		return ""
+	}
+	if f.ModifiedTime != "" {
+		return f.ID + ":" + f.ModifiedTime
+	}
+	return f.ID
+}
+
+// googleResolveLocation resolves a possibly relative Location header against
+// the request URL, leaving absolute URLs unchanged.
+func googleResolveLocation(baseURL, loc string) string {
+	if loc == "" {
+		return ""
+	}
+	if u, err := url.Parse(loc); err == nil && u.IsAbs() {
+		return loc
+	}
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return loc
+	}
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return loc
+	}
+	return base.ResolveReference(ref).String()
+}
+
+// googleRetryWait sleeps for an exponential backoff (20ms * 2^attempt) or
+// returns early if ctx is canceled.
+func googleRetryWait(ctx context.Context, attempt int) error {
+	d := 20 * time.Millisecond * time.Duration(1<<attempt)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// doUpload performs an authenticated Drive upload request with one forced
+// token refresh on 401. bodyFactory lets callers replay request bodies safely.
+func (g *GoogleDrive) doUpload(ctx context.Context, method, rawURL string, bodyFactory func() io.Reader, contentLength int64, headers map[string]string) (*http.Response, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, err := g.ts.Token(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var body io.Reader
+		if bodyFactory != nil {
+			body = bodyFactory()
+		}
+		req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if contentLength >= 0 {
+			req.ContentLength = contentLength
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := g.hc.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", model.ErrUnavailable, err)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			_ = resp.Body.Close()
+			g.ts.Invalidate()
+			continue
+		}
+		return resp, nil
+	}
+	return nil, fmt.Errorf("%w: google authorization failed", model.ErrAuth)
+}
+
+// startGoogleUploadSession initiates a resumable upload session for a new file
+// or an in-place update and returns its resolved session URI.
+func (g *GoogleDrive) startGoogleUploadSession(ctx context.Context, isUpdate bool, fileID, name, parentID, mimeType string, size int64) (string, error) {
+	var meta []byte
+	var method, uploadURL string
+	if isUpdate {
+		meta, _ = json.Marshal(map[string]any{"name": name})
+		method = http.MethodPatch
+		uploadURL = googleUploadBase + "/files/" + url.PathEscape(fileID) + "?uploadType=resumable&supportsAllDrives=true"
+	} else {
+		meta, _ = json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
+		method = http.MethodPost
+		uploadURL = googleUploadBase + "/files?uploadType=resumable&supportsAllDrives=true"
+	}
+	headers := map[string]string{
+		"Content-Type":            "application/json; charset=UTF-8",
+		"X-Upload-Content-Length": strconv.FormatInt(size, 10),
+		"X-Upload-Content-Type":   mimeType,
+	}
+	resp, err := g.doUpload(ctx, method, uploadURL, func() io.Reader {
+		return bytes.NewReader(meta)
+	}, int64(len(meta)), headers)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		err := googleHTTPError(resp)
 		_ = resp.Body.Close()
-		if !exists {
-			g.invalidate()
-			_ = g.deleteByID(context.Background(), fileID)
-		}
-		return err
+		return "", err
 	}
+	loc := resp.Header.Get("Location")
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	if s, ok := body.(io.Seeker); ok {
-		_, _ = s.Seek(0, io.SeekStart)
+	if loc == "" {
+		return "", fmt.Errorf("google drive: resumable session response missing Location header")
 	}
-	_ = seeker
+	return googleResolveLocation(googleUploadBase, loc), nil
+}
+
+// queryGoogleSession asks Drive how many bytes a resumable session has
+// acknowledged. 308 carries a Range header; 200/201 means already complete;
+// 404/410 means expired.
+func (g *GoogleDrive) queryGoogleSession(ctx context.Context, sessionURI string, size int64) (googleSessionStatus, error) {
+	const maxAttempts = 4
+	var lastErr error
+	headers := map[string]string{"Content-Range": fmt.Sprintf("bytes */%d", size)}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		resp, err := g.doUpload(ctx, http.MethodPut, sessionURI, nil, 0, headers)
+		if err != nil {
+			lastErr = err
+			if attempt < maxAttempts-1 {
+				if werr := googleRetryWait(ctx, attempt); werr != nil {
+					return googleSessionStatus{}, werr
+				}
+				continue
+			}
+			return googleSessionStatus{}, lastErr
+		}
+		switch resp.StatusCode {
+		case googleHTTPResumeIncomplete: // 308
+			offset := googleParseRangeOffset(resp.Header.Get("Range"))
+			_ = resp.Body.Close()
+			return googleSessionStatus{offset: offset}, nil
+		case http.StatusOK, http.StatusCreated:
+			var out struct {
+				ID string `json:"id"`
+			}
+			derr := decodeJSON(resp, &out)
+			_ = resp.Body.Close()
+			if derr != nil {
+				return googleSessionStatus{}, derr
+			}
+			return googleSessionStatus{offset: size, completed: true, fileID: out.ID}, nil
+		case http.StatusNotFound, http.StatusGone:
+			_ = resp.Body.Close()
+			return googleSessionStatus{expired: true}, nil
+		case http.StatusTooManyRequests, http.StatusRequestTimeout:
+			lastErr = googleHTTPError(resp)
+			_ = resp.Body.Close()
+		default:
+			if resp.StatusCode >= 500 {
+				lastErr = googleHTTPError(resp)
+				_ = resp.Body.Close()
+			} else {
+				err := googleHTTPError(resp)
+				_ = resp.Body.Close()
+				return googleSessionStatus{}, err
+			}
+		}
+		if attempt < maxAttempts-1 {
+			if werr := googleRetryWait(ctx, attempt); werr != nil {
+				return googleSessionStatus{}, werr
+			}
+		}
+	}
+	return googleSessionStatus{}, lastErr
+}
+
+// recoverGoogleChunk queries the upload session after an ambiguous chunk
+// failure and reports whether the chunk was already acknowledged, completed or
+// invalidated.
+func (g *GoogleDrive) recoverGoogleChunk(ctx context.Context, sessionURI string, size, offset int64) (googleChunkResult, bool, error) {
+	st, err := g.queryGoogleSession(ctx, sessionURI, size)
+	if err != nil {
+		return googleChunkResult{}, false, err
+	}
+	if st.expired {
+		return googleChunkResult{expired: true}, true, nil
+	}
+	if st.completed {
+		return googleChunkResult{completed: true, fileID: st.fileID, acked: size}, true, nil
+	}
+	if st.offset > size {
+		return googleChunkResult{}, false, fmt.Errorf("google drive: session offset %d exceeds size %d", st.offset, size)
+	}
+	if st.offset > offset {
+		return googleChunkResult{acked: st.offset}, true, nil
+	}
+	return googleChunkResult{}, false, nil
+}
+
+// uploadGoogleZero completes a zero-byte resumable upload session with
+// transient retry handling.
+func (g *GoogleDrive) uploadGoogleZero(ctx context.Context, sessionURI string) (googleChunkResult, error) {
+	const maxAttempts = 4
+	var lastErr error
+	headers := map[string]string{"Content-Range": "bytes */0"}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		resp, err := g.doUpload(ctx, http.MethodPut, sessionURI, nil, 0, headers)
+		if err != nil {
+			lastErr = err
+		} else {
+			switch resp.StatusCode {
+			case http.StatusOK, http.StatusCreated:
+				var out struct {
+					ID string `json:"id"`
+				}
+				derr := decodeJSON(resp, &out)
+				_ = resp.Body.Close()
+				if derr != nil {
+					return googleChunkResult{}, derr
+				}
+				return googleChunkResult{completed: true, fileID: out.ID}, nil
+			case http.StatusNotFound, http.StatusGone:
+				_ = resp.Body.Close()
+				return googleChunkResult{expired: true}, nil
+			case googleHTTPResumeIncomplete:
+				_ = resp.Body.Close()
+				lastErr = fmt.Errorf("google drive: zero-byte upload session did not complete")
+			case http.StatusTooManyRequests, http.StatusRequestTimeout:
+				lastErr = googleHTTPError(resp)
+				_ = resp.Body.Close()
+			default:
+				if resp.StatusCode >= 500 {
+					lastErr = googleHTTPError(resp)
+					_ = resp.Body.Close()
+				} else {
+					err := googleHTTPError(resp)
+					_ = resp.Body.Close()
+					return googleChunkResult{}, err
+				}
+			}
+		}
+		if attempt < maxAttempts-1 {
+			if werr := googleRetryWait(ctx, attempt); werr != nil {
+				return googleChunkResult{}, werr
+			}
+		}
+	}
+	return googleChunkResult{}, lastErr
+}
+
+// uploadGoogleChunk uploads one byte range to the resumable session. On
+// transport or retryable HTTP failures it queries the session first so an
+// already-committed chunk is not resent at a divergent offset.
+func (g *GoogleDrive) uploadGoogleChunk(ctx context.Context, src io.ReaderAt, sessionURI string, offset, n, size int64) (googleChunkResult, error) {
+	const maxAttempts = 4 // initial attempt plus up to 3 retries
+	var lastErr error
+	rangeHeader := fmt.Sprintf("bytes %d-%d/%d", offset, offset+n-1, size)
+	headers := map[string]string{"Content-Range": rangeHeader}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		bodyFactory := func() io.Reader {
+			return io.NewSectionReader(src, offset, n)
+		}
+		resp, err := g.doUpload(ctx, http.MethodPut, sessionURI, bodyFactory, n, headers)
+		if err != nil {
+			lastErr = err
+			// The request outcome is ambiguous: query the session before deciding
+			// whether to resend, otherwise the offset could diverge.
+			res, recovered, rerr := g.recoverGoogleChunk(ctx, sessionURI, size, offset)
+			if rerr != nil {
+				return googleChunkResult{}, rerr
+			}
+			if recovered {
+				return res, nil
+			}
+			if attempt < maxAttempts-1 {
+				if werr := googleRetryWait(ctx, attempt); werr != nil {
+					return googleChunkResult{}, werr
+				}
+				continue
+			}
+			return googleChunkResult{}, lastErr
+		}
+		switch resp.StatusCode {
+		case googleHTTPResumeIncomplete: // 308
+			rangeHdr := resp.Header.Get("Range")
+			acked := googleParseRangeOffset(rangeHdr)
+			_ = resp.Body.Close()
+			if acked > size {
+				return googleChunkResult{}, fmt.Errorf("google drive: upload Range %q exceeds size %d", rangeHdr, size)
+			}
+			if acked >= offset+n || acked > offset {
+				return googleChunkResult{acked: acked}, nil
+			}
+			lastErr = fmt.Errorf("google drive: chunk at offset %d not acknowledged (Range %q)", offset, rangeHdr)
+			res, recovered, rerr := g.recoverGoogleChunk(ctx, sessionURI, size, offset)
+			if rerr != nil {
+				return googleChunkResult{}, rerr
+			}
+			if recovered {
+				return res, nil
+			}
+		case http.StatusOK, http.StatusCreated:
+			var out struct {
+				ID string `json:"id"`
+			}
+			derr := decodeJSON(resp, &out)
+			_ = resp.Body.Close()
+			if derr != nil {
+				return googleChunkResult{}, derr
+			}
+			return googleChunkResult{completed: true, fileID: out.ID, acked: size}, nil
+		case http.StatusNotFound, http.StatusGone:
+			_ = resp.Body.Close()
+			return googleChunkResult{expired: true}, nil
+		case http.StatusUnauthorized:
+			err := googleHTTPError(resp)
+			_ = resp.Body.Close()
+			return googleChunkResult{}, err
+		case http.StatusTooManyRequests, http.StatusRequestTimeout:
+			lastErr = googleHTTPError(resp)
+			_ = resp.Body.Close()
+			res, recovered, rerr := g.recoverGoogleChunk(ctx, sessionURI, size, offset)
+			if rerr != nil {
+				return googleChunkResult{}, rerr
+			}
+			if recovered {
+				return res, nil
+			}
+		default:
+			if resp.StatusCode >= 500 {
+				lastErr = googleHTTPError(resp)
+				_ = resp.Body.Close()
+				res, recovered, rerr := g.recoverGoogleChunk(ctx, sessionURI, size, offset)
+				if rerr != nil {
+					return googleChunkResult{}, rerr
+				}
+				if recovered {
+					return res, nil
+				}
+			} else {
+				err := googleHTTPError(resp)
+				_ = resp.Body.Close()
+				return googleChunkResult{}, err
+			}
+		}
+		if attempt < maxAttempts-1 {
+			if werr := googleRetryWait(ctx, attempt); werr != nil {
+				return googleChunkResult{}, werr
+			}
+		}
+	}
+	return googleChunkResult{}, lastErr
+}
+
+// getUploadMeta fetches the metadata fields needed to verify a completed
+// resumable upload by file ID.
+func (g *GoogleDrive) getUploadMeta(ctx context.Context, id string) (googleFile, error) {
+	resp, err := g.do(ctx, http.MethodGet, googleAPIBase+"/files/"+url.PathEscape(id)+"?fields="+googleUploadMetaFields+"&supportsAllDrives=true", nil, "", -1)
+	if err != nil {
+		return googleFile{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return googleFile{}, googleHTTPError(resp)
+	}
+	var f googleFile
+	if err := decodeJSON(resp, &f); err != nil {
+		return googleFile{}, err
+	}
+	return f, nil
+}
+
+// ResumableUpload implements providers.ResumableUploader using Google Drive's
+// resumable upload protocol. Files are uploaded in 8 MiB chunks (overridable
+// via googleUploadChunkSize for tests) with status recovery and full-size MD5
+// verification of the completed remote file.
+//
+// Integrity failure cleanup: for a newly created file, a completed upload
+// that fails verification is deleted best-effort so a corrupt object is not
+// left behind. For an in-place update (Overwrite=true), the existing Drive
+// file is never deleted on verification failure; the error wrapping
+// model.ErrIntegrity is returned and the remote file is preserved.
+func (g *GoogleDrive) ResumableUpload(ctx context.Context, src io.ReaderAt, opts providers.ResumableUploadOptions) (*providers.ResumableUploadResult, error) {
+	remote := model.NormalizePath(opts.Path)
+	if remote == "/" {
+		return nil, model.ErrInvalidPath
+	}
+	if err := model.ValidateName(model.BaseName(remote)); err != nil {
+		return nil, err
+	}
+	if opts.Size < 0 {
+		return nil, fmt.Errorf("%w: negative upload size %d", model.ErrInvalidPath, opts.Size)
+	}
+	if src == nil {
+		return nil, fmt.Errorf("%w: nil upload source", model.ErrInvalidPath)
+	}
+
+	existing, findErr := g.resolve(ctx, remote)
+	var existingFile googleFile
+	if findErr == nil {
+		meta, err := g.getMeta(ctx, existing.ID)
+		if err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				// Cached entry was stale; drop it and resolve as a new file.
+				g.invalidate()
+				findErr = fmt.Errorf("%w: %s", model.ErrNotFound, remote)
+			} else {
+				return nil, err
+			}
+		} else {
+			existingFile = meta
+		}
+	}
+	name := model.BaseName(remote)
+	parentRemote := model.ParentPath(remote)
+	var isUpdate bool
+	var fileID, parentID string
+	if findErr == nil {
+		if existingFile.isDir() {
+			return nil, fmt.Errorf("%w: %s", model.ErrAlreadyExists, remote)
+		}
+		if !opts.Overwrite {
+			return nil, fmt.Errorf("%w: %s", model.ErrAlreadyExists, remote)
+		}
+		isUpdate = true
+		fileID = existingFile.ID
+	} else {
+		if !errors.Is(findErr, model.ErrNotFound) {
+			return nil, findErr
+		}
+		pid, _, err := g.parentForNew(ctx, remote)
+		if err != nil {
+			return nil, err
+		}
+		parentID = pid
+	}
+
+	var cp googleUploadCheckpoint
+	cpValid := false
+	if len(opts.Checkpoint) > 0 {
+		if parsed, ok := decodeGoogleCheckpoint(opts.Checkpoint); ok &&
+			parsed.Path == remote && parsed.Size == opts.Size && parsed.SHA256 == opts.SHA256 {
+			if isUpdate {
+				if parsed.IsUpdate && parsed.FileID == fileID {
+					cp = parsed
+					cpValid = true
+				}
+			} else if !parsed.IsUpdate {
+				cp = parsed
+				cpValid = true
+			}
+		}
+	}
+
+	mimeType := guessMime(name, "")
+	var resumed bool
+	var completionID string
+	var completed bool
+	for attempt := 0; attempt < 2; attempt++ {
+		completed = false
+		completionID = ""
+		var sessionURI string
+		var acked int64
+		haveSession := false
+		if attempt == 0 && cpValid {
+			st, err := g.queryGoogleSession(ctx, cp.SessionURI, opts.Size)
+			if err != nil {
+				return nil, err
+			}
+			if st.expired {
+				cpValid = false
+				cp = googleUploadCheckpoint{}
+			} else if st.completed {
+				completed = true
+				completionID = st.fileID
+				sessionURI = cp.SessionURI
+				acked = opts.Size
+				haveSession = true
+				resumed = true
+			} else {
+				sessionURI = cp.SessionURI
+				acked = st.offset
+				haveSession = true
+				resumed = true
+				if acked > opts.Size {
+					return nil, fmt.Errorf("google drive: session offset %d exceeds size %d", acked, opts.Size)
+				}
+			}
+		}
+		if !completed && !haveSession {
+			uri, err := g.startGoogleUploadSession(ctx, isUpdate, fileID, name, parentID, mimeType, opts.Size)
+			if err != nil {
+				return nil, err
+			}
+			sessionURI = uri
+			acked = 0
+			resumed = false
+			cp = googleUploadCheckpoint{
+				Version:    googleUploadCheckpointVersion,
+				Path:       remote,
+				Size:       opts.Size,
+				SHA256:     opts.SHA256,
+				SessionURI: sessionURI,
+				CreatedAt:  time.Now().UTC(),
+				IsUpdate:   isUpdate,
+			}
+			if isUpdate {
+				cp.FileID = fileID
+			}
+			cpValid = true
+			if opts.OnCheckpoint != nil {
+				data, err := json.Marshal(cp)
+				if err != nil {
+					return nil, err
+				}
+				if err := opts.OnCheckpoint(data); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if completed {
+			break
+		}
+		if opts.OnProgress != nil && acked > 0 {
+			opts.OnProgress(acked)
+		}
+		expired := false
+		if opts.Size == 0 {
+			res, err := g.uploadGoogleZero(ctx, sessionURI)
+			if err != nil {
+				return nil, err
+			}
+			if res.expired {
+				expired = true
+			} else if res.completed {
+				completed = true
+				completionID = res.fileID
+			}
+		} else {
+			offset := acked
+			for offset < opts.Size {
+				n := googleUploadChunkSize
+				if n <= 0 {
+					n = 8 << 20
+				}
+				if rem := opts.Size - offset; n > rem {
+					n = rem
+				}
+				res, err := g.uploadGoogleChunk(ctx, src, sessionURI, offset, n, opts.Size)
+				if err != nil {
+					return nil, err
+				}
+				if res.expired {
+					expired = true
+					break
+				}
+				if res.completed {
+					completed = true
+					completionID = res.fileID
+					if completionID != "" {
+						cp.FileID = completionID
+					}
+					offset = opts.Size
+					if opts.OnProgress != nil {
+						opts.OnProgress(offset)
+					}
+					if opts.OnCheckpoint != nil {
+						data, err := json.Marshal(cp)
+						if err != nil {
+							return nil, err
+						}
+						if err := opts.OnCheckpoint(data); err != nil {
+							return nil, err
+						}
+					}
+					break
+				}
+				if res.acked <= offset {
+					return nil, fmt.Errorf("google drive: upload made no progress at offset %d", offset)
+				}
+				offset = res.acked
+				if opts.OnProgress != nil {
+					opts.OnProgress(offset)
+				}
+				if opts.OnCheckpoint != nil {
+					data, err := json.Marshal(cp)
+					if err != nil {
+						return nil, err
+					}
+					if err := opts.OnCheckpoint(data); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if !completed && !expired && offset >= opts.Size {
+				// Status reported every byte acknowledged without a final 200/201.
+				// Re-sending the final byte triggers finalization idempotently.
+				res, err := g.uploadGoogleChunk(ctx, src, sessionURI, opts.Size-1, 1, opts.Size)
+				if err != nil {
+					return nil, err
+				}
+				if res.expired {
+					expired = true
+				} else if res.completed {
+					completed = true
+					completionID = res.fileID
+				} else {
+					st, qerr := g.queryGoogleSession(ctx, sessionURI, opts.Size)
+					if qerr != nil {
+						return nil, qerr
+					}
+					if st.completed {
+						completed = true
+						completionID = st.fileID
+					} else if st.expired {
+						expired = true
+					} else {
+						return nil, fmt.Errorf("google drive: upload reached size %d but session did not complete", opts.Size)
+					}
+				}
+			}
+		}
+		if completed {
+			break
+		}
+		if expired {
+			cpValid = false
+			cp = googleUploadCheckpoint{}
+			if attempt == 1 {
+				return nil, fmt.Errorf("google drive: upload session expired")
+			}
+			continue
+		}
+	}
+	if !completed {
+		return nil, fmt.Errorf("google drive: upload did not complete")
+	}
+	if opts.OnProgress != nil && opts.Size == 0 {
+		opts.OnProgress(0)
+	}
+	if completionID == "" {
+		completionID = fileID
+	}
+	if completionID == "" {
+		return nil, fmt.Errorf("google drive: upload completed without a file id")
+	}
+
+	meta, err := g.getUploadMeta(ctx, completionID)
+	if err != nil {
+		return nil, err
+	}
+	integrityFail := func(format string, args ...any) (*providers.ResumableUploadResult, error) {
+		err := fmt.Errorf("%w: google drive: %s", model.ErrIntegrity, fmt.Sprintf(format, args...))
+		if !isUpdate {
+			// A new upload only becomes visible after completion; remove a
+			// corrupt file best-effort. Never delete an in-place update.
+			delCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = g.deleteByID(delCtx, completionID)
+			cancel()
+		}
+		g.invalidate()
+		return nil, err
+	}
+	if meta.size() != opts.Size {
+		return integrityFail("size mismatch: remote %d, expected %d", meta.size(), opts.Size)
+	}
+	h := md5.New()
+	n, err := io.Copy(h, io.NewSectionReader(src, 0, opts.Size))
+	if err != nil {
+		return nil, fmt.Errorf("google drive: hash local source: %w", err)
+	}
+	if n != opts.Size {
+		return integrityFail("local source ended after %d of %d bytes", n, opts.Size)
+	}
+	localMD5 := fmt.Sprintf("%x", h.Sum(nil))
+	checksum := providers.RemoteChecksum{
+		Size: meta.size(),
+		MD5:  meta.MD5Checksum,
+		ETag: googleChecksumETag(meta),
+	}
+	verification := "size"
+	if meta.MD5Checksum != "" {
+		if !strings.EqualFold(localMD5, meta.MD5Checksum) {
+			return integrityFail("md5 mismatch: remote %s, local %s", meta.MD5Checksum, localMD5)
+		}
+		verification = "size+md5"
+	}
+	rf := googleToRemote(parentRemote, meta)
+	rf.AccountID = g.accountID
+	rf.AccountName = g.accountName
+	rf.Provider = g.provider
+	if rf.Provider == "" {
+		rf.Provider = "gdrive"
+	}
+	result := &providers.ResumableUploadResult{
+		File:         rf,
+		Verified:     true,
+		Verification: verification,
+		Checksum:     checksum,
+		Resumed:      resumed,
+	}
 	g.invalidate()
-	return nil
+	return result, nil
+}
+
+// RemoteChecksum implements providers.ChecksumProvider for Google Drive.
+// Google-native documents have no binary content, so they report size 0 and an
+// empty MD5.
+func (g *GoogleDrive) RemoteChecksum(ctx context.Context, remote string) (providers.RemoteChecksum, error) {
+	remote = model.NormalizePath(remote)
+	f, err := g.resolve(ctx, remote)
+	if err != nil {
+		return providers.RemoteChecksum{}, err
+	}
+	if f.isDir() {
+		return providers.RemoteChecksum{}, fmt.Errorf("%w: %s", model.ErrNotFile, remote)
+	}
+	fields := "id,name,mimeType,size,md5Checksum,etag,modifiedTime"
+	resp, err := g.do(ctx, http.MethodGet, googleAPIBase+"/files/"+url.PathEscape(f.ID)+"?fields="+fields+"&supportsAllDrives=true", nil, "", -1)
+	if err != nil {
+		return providers.RemoteChecksum{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return providers.RemoteChecksum{}, googleHTTPError(resp)
+	}
+	var meta googleFile
+	if err := decodeJSON(resp, &meta); err != nil {
+		return providers.RemoteChecksum{}, err
+	}
+	if meta.ETag == "" {
+		meta.ETag = resp.Header.Get("ETag")
+	}
+	if meta.isGoogleNative() || f.isGoogleNative() {
+		return providers.RemoteChecksum{Size: 0, ETag: googleChecksumETag(meta)}, nil
+	}
+	return providers.RemoteChecksum{
+		Size: meta.size(),
+		MD5:  meta.MD5Checksum,
+		ETag: googleChecksumETag(meta),
+	}, nil
 }
 
 func (g *GoogleDrive) deleteByID(ctx context.Context, id string) error {
@@ -602,6 +1401,8 @@ func (g *GoogleDrive) deleteByID(ctx context.Context, id string) error {
 	return nil
 }
 
+// Mkdir creates a Drive folder at remote, returning ErrAlreadyExists for the
+// root or an existing path.
 func (g *GoogleDrive) Mkdir(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -629,6 +1430,8 @@ func (g *GoogleDrive) Mkdir(ctx context.Context, remote string) error {
 	return nil
 }
 
+// Delete removes the resolved file or folder by ID (Drive folders are deleted
+// recursively by the API); the provider root is unsupported.
 func (g *GoogleDrive) Delete(ctx context.Context, remote string) error {
 	remote = model.NormalizePath(remote)
 	if remote == "/" {
@@ -645,6 +1448,8 @@ func (g *GoogleDrive) Delete(ctx context.Context, remote string) error {
 	return nil
 }
 
+// Move renames/moves a Drive item within the same drive, returning
+// ErrAlreadyExists when dst exists and ErrNotSupported for the root.
 func (g *GoogleDrive) Move(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -688,6 +1493,8 @@ func (g *GoogleDrive) Move(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// Copy duplicates a single Drive file to dst; folder copies are not supported
+// and existing destinations report ErrAlreadyExists.
 func (g *GoogleDrive) Copy(ctx context.Context, src, dst string) error {
 	src, dst = model.NormalizePath(src), model.NormalizePath(dst)
 	if src == "/" || dst == "/" {
@@ -722,6 +1529,7 @@ func (g *GoogleDrive) Copy(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// Quota reads Drive storage usage and treats an unlimited or absent limit as -1.
 func (g *GoogleDrive) Quota(ctx context.Context) (model.Quota, error) {
 	resp, err := g.do(ctx, http.MethodGet, googleAPIBase+"/about?fields=storageQuota", nil, "", -1)
 	if err != nil {
@@ -781,6 +1589,8 @@ func (g *GoogleDrive) pathForID(ctx context.Context, id string) (string, error) 
 	return p, nil
 }
 
+// Search uses Drive's name query and filters results to remote's subtree,
+// resolving full paths for matches. Results are capped at limit (default 200).
 func (g *GoogleDrive) Search(ctx context.Context, remote, query string, limit int) ([]model.RemoteFile, error) {
 	if limit <= 0 {
 		limit = 200
@@ -826,6 +1636,9 @@ func (g *GoogleDrive) Search(ctx context.Context, remote, query string, limit in
 	return out, nil
 }
 
+// Thumbnail fetches the provider-generated thumbnailLink for remote (up to
+// 8 MiB) and returns the bytes and content type; missing thumbnails return
+// ErrNotFound.
 func (g *GoogleDrive) Thumbnail(ctx context.Context, remote string) ([]byte, string, error) {
 	f, err := g.resolve(ctx, remote)
 	if err != nil {
@@ -854,8 +1667,12 @@ func (g *GoogleDrive) Thumbnail(ctx context.Context, remote string) ([]byte, str
 	return data, mt, nil
 }
 
+// Close implements Provider; GoogleDrive keeps no long-lived transport
+// resources beyond its in-memory metadata cache.
 func (g *GoogleDrive) Close() error { return nil }
 
 var _ providers.Provider = (*GoogleDrive)(nil)
 var _ providers.ThumbnailProvider = (*GoogleDrive)(nil)
+var _ providers.ChecksumProvider = (*GoogleDrive)(nil)
+var _ providers.ResumableUploader = (*GoogleDrive)(nil)
 var _ = oauth.Config{}

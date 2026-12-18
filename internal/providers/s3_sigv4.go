@@ -109,6 +109,8 @@ func s3SigningKey(secretKey, dateStamp, region, service string) []byte {
 // sigV4Sign adds X-Amz-Date and Authorization headers to req using AWS
 // Signature Version 4. Any x-amz-* headers already present on req (including
 // X-Amz-Content-Sha256) are included in SignedHeaders alongside Host.
+// Content-MD5 is also signed when present because S3 verifies it for
+// integrity-protected uploads.
 func sigV4Sign(req *http.Request, region, service, accessKey, secretKey, payloadHash string, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -138,7 +140,7 @@ func sigV4Sign(req *http.Request, region, service, accessKey, secretKey, payload
 	headerValues := map[string][]string{}
 	for k, vals := range req.Header {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-amz-") {
+		if strings.HasPrefix(lk, "x-amz-") || lk == "content-md5" {
 			headerValues[lk] = append(headerValues[lk], vals...)
 		}
 	}

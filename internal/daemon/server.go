@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/config"
+	"github.com/fried0onion/SkyFiles/internal/media"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/oauth"
 	"github.com/fried0onion/SkyFiles/internal/ops"
@@ -39,7 +41,10 @@ const (
 )
 
 // Server is the daemon HTTP server. It listens only on 127.0.0.1 and requires
-// a per-run bearer token for every API call.
+// a per-run bearer token for every API call. Media and transcode requests use
+// short-lived opaque tokens bound to a file path instead of exposing the API
+// bearer token to media elements, and all requests reject non-loopback Host
+// headers to block DNS-rebinding attacks.
 type Server struct {
 	engine *ops.Engine
 	mounts MountManager
@@ -89,7 +94,9 @@ type mediaSession struct {
 	ExpiresAt  time.Time
 }
 
-// NewServer creates a daemon server around an initialized engine.
+// NewServer creates a daemon server around an initialized engine and optional
+// mount manager. Call Start to bind the listener and generate the per-run
+// bearer token.
 func NewServer(engine *ops.Engine, mounts MountManager, layout paths.Layout) *Server {
 	return &Server{
 		engine:      engine,
@@ -111,7 +118,10 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// Start binds a loopback listener and begins serving in the background.
+// Start binds an ephemeral loopback listener on 127.0.0.1:0, generates a fresh
+// bearer token, writes daemon.json (mode 0600) under layout.Runtime for
+// discovery, and begins serving in the background. The media token janitor is
+// also started. Stop removes the discovery file.
 func (s *Server) Start() (model.DaemonInfo, error) {
 	if err := paths.Ensure(s.layout); err != nil {
 		return model.DaemonInfo{}, err
@@ -137,6 +147,7 @@ func (s *Server) Start() (model.DaemonInfo, error) {
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/v1/call", s.handleCall)
 	mux.HandleFunc("/media/", s.handleMedia)
+	mux.HandleFunc("/transcode/", s.handleTranscode)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -167,7 +178,9 @@ func (s *Server) Start() (model.DaemonInfo, error) {
 }
 
 // Stop shuts down mounts, the HTTP server and the engine, then removes the
-// runtime discovery file.
+// runtime discovery file if it still refers to this process and token. Engine
+// Close flushes dirty handles and keeps failed staging for recovery. Stop is
+// idempotent and joins all shutdown errors.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if s.stopped {
@@ -210,6 +223,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// handleHealth serves the unauthenticated GET /health liveness probe. It
+// accepts only loopback Host headers and returns basic process metadata with
+// no account or credential data.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Unauthenticated liveness endpoint exposing no account data.
 	if r.Method != http.MethodGet {
@@ -229,6 +245,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "app": "SkyFiles", "version": model.AppVersion, "pid": os.Getpid()})
 }
 
+// validLoopbackHost reports whether hostport names 127.0.0.1 or localhost,
+// rejecting Host-header DNS-rebinding attempts against media endpoints.
 func validLoopbackHost(hostport string) bool {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
@@ -237,6 +255,10 @@ func validLoopbackHost(hostport string) bool {
 	return host == "127.0.0.1" || host == "localhost"
 }
 
+// handleCall serves POST /api/v1/call. It enforces POST, a loopback Host
+// header, a bearer-token check and a maximum body size before decoding the
+// Request envelope and dispatching it to a handler. Errors are returned as JSON
+// Response envelopes with a coded APIError.
 func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -255,7 +277,8 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	tok := s.token
 	s.mu.Unlock()
 	auth := r.Header.Get("Authorization")
-	if tok == "" || auth != "Bearer "+tok {
+	wantAuth := "Bearer " + tok
+	if tok == "" || subtle.ConstantTimeCompare([]byte(auth), []byte(wantAuth)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(Response{OK: false, Error: APIErrorf("auth", "unauthorized")})
 		return
@@ -281,6 +304,9 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(Response{OK: true, Result: result})
 }
 
+// decodeArgs unmarshals optional method arguments into dst; empty or null
+// input leaves dst at its zero value, while malformed JSON returns an
+// invalid_request APIError.
 func decodeArgs(raw json.RawMessage, dst any) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
@@ -312,6 +338,21 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return s.engine.Store().Accounts(), nil
 	case "locks.list":
 		return s.engine.Locks().List(), nil
+	case "transfers.list":
+		var a struct {
+			Limit int `json:"limit"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if a.Limit <= 0 {
+			a.Limit = 200
+		}
+		return s.engine.Activity().List(a.Limit), nil
+	case "transfers.summary":
+		return s.engine.Activity().Summary(), nil
+	case "transfers.clearHistory":
+		return map[string]any{"ok": true}, s.engine.Activity().ClearHistory()
 	case "accounts.add":
 		return s.accountsAdd(ctx, raw)
 	case "accounts.remove":
@@ -415,6 +456,20 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 			err = s.engine.Unpin(ctx, a.Path)
 		}
 		return map[string]any{"ok": true}, err
+	case "uploads.create":
+		return s.uploadsCreate(ctx, raw)
+	case "uploads.append":
+		return s.uploadsAppend(raw)
+	case "uploads.finish":
+		return s.uploadsFinish(ctx, raw)
+	case "uploads.abort":
+		return s.uploadsAbort(raw)
+	case "uploads.list":
+		return s.engine.UploadSessions(), nil
+	case "uploads.uploadLocal":
+		return s.uploadsUploadLocal(ctx, raw)
+	case "transfers.download":
+		return s.transfersDownload(ctx, raw)
 	case "handles.open":
 		return s.handlesOpen(ctx, raw)
 	case "handles.read":
@@ -569,6 +624,8 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return map[string]any{"ok": true}, s.mounts.Unmount(ctx, key)
 	case "media.url":
 		return s.mediaURL(raw)
+	case "media.info":
+		return s.mediaInfo(ctx, raw)
 	default:
 		return nil, APIErrorf("unknown_method", "unknown method: %s", method)
 	}
@@ -588,6 +645,8 @@ func sessionOr(s string) string {
 	return s
 }
 
+// bootstrap returns the initial UI snapshot: version, accounts, settings,
+// mounts, cache stats, recovery staging, pinned paths and daemon info.
 func (s *Server) bootstrap(ctx context.Context) (any, error) {
 	store := s.engine.Store()
 	stats, err := s.engine.CacheStats(ctx)
@@ -614,6 +673,8 @@ func (s *Server) bootstrap(ctx context.Context) (any, error) {
 	}, nil
 }
 
+// accountsAdd validates provider fields from the request, stores a new
+// account, tests its connection and rolls the account back if the test fails.
 func (s *Server) accountsAdd(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Provider    string            `json:"provider"`
@@ -676,6 +737,8 @@ func (s *Server) accountsAdd(ctx context.Context, raw json.RawMessage) (any, err
 	return acc, nil
 }
 
+// accountsRemove unmounts any mounts targeting the account, removes the
+// account from the configuration store and reloads the VFS.
 func (s *Server) accountsRemove(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		ID string `json:"id"`
@@ -757,6 +820,9 @@ func (s *Server) oauthStart(raw json.RawMessage) (any, error) {
 	return map[string]any{"flowId": of.ID, "url": fl.AuthURL}, nil
 }
 
+// finishOAuthFlow waits for the loopback authorization redirect, builds
+// provider-specific config and credentials, verifies the refresh token exists
+// and adds the account. The flow's finished/err fields are safe to poll.
 func (s *Server) finishOAuthFlow(of *oauthFlow) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -808,6 +874,8 @@ func (s *Server) finishOAuthFlow(of *oauthFlow) {
 	of.mu.Unlock()
 }
 
+// addOAuthAccount persists an OAuth account, verifies it with a provider
+// connection test and rolls it back on failure before exposing it on the flow.
 func (s *Server) addOAuthAccount(of *oauthFlow, cfg, creds map[string]string) error {
 	acc, err := s.engine.Store().AddAccount(of.Provider, of.Name, of.Alias, cfg, creds)
 	if err != nil {
@@ -833,6 +901,9 @@ func (s *Server) addOAuthAccount(of *oauthFlow, cfg, creds map[string]string) er
 	return nil
 }
 
+// oauthPoll reports whether a sign-in flow is still pending or finished. A
+// finished flow is consumed and removed; errors are returned as coded
+// oauth_failed errors.
 func (s *Server) oauthPoll(raw json.RawMessage) (any, error) {
 	var a struct {
 		FlowID string `json:"flowId"`
@@ -863,6 +934,8 @@ func (s *Server) oauthPoll(raw json.RawMessage) (any, error) {
 	return map[string]any{"status": "complete", "account": acc}, nil
 }
 
+// oauthCancel removes a pending sign-in flow and closes its loopback listener;
+// cancelling an unknown flow still returns success for idempotent UI cleanup.
 func (s *Server) oauthCancel(raw json.RawMessage) (any, error) {
 	var a struct {
 		FlowID string `json:"flowId"`
@@ -882,6 +955,131 @@ func (s *Server) oauthCancel(raw json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
+// uploadsCreate handles uploads.create by starting a resumable staging upload
+// session through the operations layer.
+func (s *Server) uploadsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Path      string `json:"path"`
+		Size      int64  `json:"size"`
+		Overwrite bool   `json:"overwrite"`
+		SHA256    string `json:"sha256"`
+		Surface   string `json:"surface"`
+		SessionID string `json:"sessionId"`
+		Owner     string `json:"owner"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	return s.engine.UploadSessionCreate(ctx, a.Path, a.Size, a.Overwrite, a.SHA256, a.Surface, a.SessionID, a.Owner)
+}
+
+// uploadsAppend handles uploads.append, decoding the base64 chunk payload and
+// forwarding it with its offset and SHA-256 verification hash.
+func (s *Server) uploadsAppend(raw json.RawMessage) (any, error) {
+	var a struct {
+		ID     string `json:"id"`
+		Offset int64  `json:"offset"`
+		Data   string `json:"data"`
+		SHA256 string `json:"sha256"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	data, err := base64.StdEncoding.DecodeString(a.Data)
+	if err != nil {
+		return nil, APIErrorf("invalid_request", "data must be base64")
+	}
+	return s.engine.UploadSessionAppend(a.ID, a.Offset, data, a.SHA256)
+}
+
+// uploadsFinish handles uploads.finish, returning the saved file plus
+// verification and resumability details from the completed session upload.
+func (s *Server) uploadsFinish(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		ID        string `json:"id"`
+		Surface   string `json:"surface"`
+		SessionID string `json:"sessionId"`
+		Owner     string `json:"owner"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	res, file, err := s.engine.UploadSessionFinish(ctx, a.ID, a.Surface, a.SessionID, a.Owner)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"file":         file,
+		"sha256":       res.SHA256,
+		"verified":     res.Verified,
+		"verification": res.Verification,
+		"resumed":      res.Resumed,
+		"resumable":    res.Resumable,
+	}, nil
+}
+
+// uploadsAbort handles uploads.abort, discarding the staged session and its
+// lease.
+func (s *Server) uploadsAbort(raw json.RawMessage) (any, error) {
+	var a struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, s.engine.UploadSessionAbort(a.ID)
+}
+
+// uploadsUploadLocal handles uploads.uploadLocal, uploading a file already on
+// this machine through a resumable chunked session.
+func (s *Server) uploadsUploadLocal(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		LocalPath string `json:"localPath"`
+		Path      string `json:"path"`
+		Overwrite bool   `json:"overwrite"`
+		Surface   string `json:"surface"`
+		SessionID string `json:"sessionId"`
+		Owner     string `json:"owner"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	res, file, err := s.engine.UploadLocalPath(ctx, a.LocalPath, a.Path, a.Overwrite, a.Surface, a.SessionID, a.Owner)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"file":         file,
+		"sha256":       res.SHA256,
+		"verified":     res.Verified,
+		"verification": res.Verification,
+		"resumed":      res.Resumed,
+		"resumable":    res.Resumable,
+		"bytesFetched": res.Size,
+	}, nil
+}
+
+// transfersDownload handles transfers.download, invoking the verified
+// resumable download-to-file transfer and returning its result.
+func (s *Server) transfersDownload(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Path        string `json:"path"`
+		Destination string `json:"destination"`
+		Surface     string `json:"surface"`
+		SessionID   string `json:"sessionId"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	res, err := s.engine.DownloadToFile(ctx, a.Path, a.Destination, a.Surface, a.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// filesThumbnail handles files.thumbnail, returning base64 image data and its
+// detected MIME type for the single 720p thumbnail tier.
 func (s *Server) filesThumbnail(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Path string `json:"path"`
@@ -896,6 +1094,8 @@ func (s *Server) filesThumbnail(ctx context.Context, raw json.RawMessage) (any, 
 	return map[string]any{"data": base64.StdEncoding.EncodeToString(data), "mimeType": mimeType}, nil
 }
 
+// handleDTO converts an operations handle into the JSON object returned to
+// API clients.
 func handleDTO(h *ops.Handle) map[string]any {
 	return map[string]any{
 		"id":        h.ID,
@@ -910,6 +1110,8 @@ func handleDTO(h *ops.Handle) map[string]any {
 	}
 }
 
+// handlesOpen handles handles.open, mapping read/write aliases and the create
+// mode onto operations handles while defaulting surface/session/owner labels.
 func (s *Server) handlesOpen(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Path      string `json:"path"`
@@ -945,6 +1147,8 @@ func (s *Server) handlesOpen(ctx context.Context, raw json.RawMessage) (any, err
 	return handleDTO(h), nil
 }
 
+// handlesRead handles handles.read, defaulting the length to 4 MiB and
+// rejecting requests larger than maxReadLength before reading into base64.
 func (s *Server) handlesRead(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		ID     string `json:"id"`
@@ -968,6 +1172,8 @@ func (s *Server) handlesRead(ctx context.Context, raw json.RawMessage) (any, err
 	return map[string]any{"data": base64.StdEncoding.EncodeToString(data), "length": len(data)}, nil
 }
 
+// handlesWrite handles handles.write, decoding base64 data into the staged
+// write handle and returning the number of bytes written.
 func (s *Server) handlesWrite(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		ID     string `json:"id"`
@@ -988,6 +1194,8 @@ func (s *Server) handlesWrite(ctx context.Context, raw json.RawMessage) (any, er
 	return map[string]any{"written": n}, nil
 }
 
+// filesRead handles files.read as a compatibility helper that opens a UI read
+// handle, reads a bounded range, returns base64 data and closes the handle.
 func (s *Server) filesRead(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Path      string `json:"path"`
@@ -1026,6 +1234,10 @@ func (s *Server) filesRead(ctx context.Context, raw json.RawMessage) (any, error
 	return out, nil
 }
 
+// filesDownload handles files.download for direct browser downloads up to
+// maxDownload bytes. It uses the verified internal download path into a spool
+// file under layout.Tmp, returns base64 data with verification metadata, and
+// removes the spool file afterwards; larger files must use mounts or get.
 func (s *Server) filesDownload(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Path      string `json:"path"`
@@ -1034,28 +1246,30 @@ func (s *Server) filesDownload(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
-	h, err := s.engine.Open(ctx, a.Path, "r", "ui", sessionOr(a.SessionID), "SkyFiles UI")
+	st, err := s.engine.Stat(ctx, a.Path)
 	if err != nil {
 		return nil, err
 	}
-	defer s.engine.CloseHandle(ctx, h.ID)
-	if h.Size > maxDownload {
-		return nil, APIErrorf("too_large", "file is too large for direct download over the local API (%d bytes); copy it from a mounted drive", h.Size)
+	if st.IsDir {
+		return nil, APIErrorf("not_file", "folders cannot be downloaded as a single file")
 	}
-	var buf bytes.Buffer
-	for off := int64(0); ; {
-		chunk, err := s.engine.Read(ctx, h.ID, off, 1<<20)
-		if err != nil {
-			return nil, err
-		}
-		if len(chunk) == 0 {
-			break
-		}
-		buf.Write(chunk)
-		off += int64(len(chunk))
-		if off >= h.Size {
-			break
-		}
+	if st.Size > maxDownload {
+		return nil, APIErrorf("too_large", "file is too large for direct download over the local API (%d bytes); copy it from a mounted drive or use 'skyfilesd get'", st.Size)
+	}
+	// Fetch through the resumable/integrity-verified transfer manager into a
+	// spool file under the data root, then return it as base64 for the browser.
+	spoolID, _ := randomHex(8)
+	spoolDir := filepath.Join(s.layout.Tmp, "spool")
+	_ = os.MkdirAll(spoolDir, 0o700)
+	spoolPath := filepath.Join(spoolDir, "dl-"+spoolID+".bin")
+	defer os.Remove(spoolPath)
+	res, err := s.engine.DownloadToFile(ctx, a.Path, spoolPath, "ui", sessionOr(a.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	spoolBytes, err := os.ReadFile(spoolPath)
+	if err != nil {
+		return nil, err
 	}
 	name := model.BaseName(a.Path)
 	mimeType := mime.TypeByExtension(filepath.Ext(name))
@@ -1063,14 +1277,20 @@ func (s *Server) filesDownload(ctx context.Context, raw json.RawMessage) (any, e
 		mimeType = "application/octet-stream"
 	}
 	return map[string]any{
-		"path":     a.Path,
-		"name":     name,
-		"mimeType": mimeType,
-		"size":     buf.Len(),
-		"data":     base64.StdEncoding.EncodeToString(buf.Bytes()),
+		"path":         a.Path,
+		"name":         name,
+		"mimeType":     mimeType,
+		"size":         len(spoolBytes),
+		"sha256":       res.SHA256,
+		"verified":     res.Verified,
+		"verification": res.Verification,
+		"resumed":      res.Resumed,
+		"data":         base64.StdEncoding.EncodeToString(spoolBytes),
 	}, nil
 }
 
+// filesUpload handles files.upload for small inline base64 uploads, defaulting
+// to overwrite enabled and attributing the write to the UI surface.
 func (s *Server) filesUpload(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
 		Path      string `json:"path"`
@@ -1099,6 +1319,32 @@ func (s *Server) filesUpload(ctx context.Context, raw json.RawMessage) (any, err
 
 // ------------------------------------------------------------ media proxy
 
+// newMediaToken creates a random opaque media token bound to path and its
+// session/surface metadata. Tokens expire after an idle TTL or a maximum
+// lifetime and are cleaned up lazily and by mediaJanitor.
+func (s *Server) newMediaToken(path, sessionID, surface string) (string, *mediaSession, error) {
+	tok, err := randomHex(mediaTokenSize)
+	if err != nil {
+		return "", nil, err
+	}
+	now := time.Now().UTC()
+	sess := &mediaSession{
+		Path:       model.NormalizePath(path),
+		SessionID:  sessionOr(sessionID),
+		Surface:    surfaceOr(surface),
+		CreatedAt:  now,
+		LastAccess: now,
+		IdleUntil:  now.Add(mediaIdleTTL),
+		ExpiresAt:  now.Add(mediaMaxLife),
+	}
+	s.mediaMu.Lock()
+	s.mediaTokens[tok] = sess
+	s.mediaMu.Unlock()
+	return tok, sess, nil
+}
+
+// mediaURL handles media.url, minting a tokenized loopback /media/ URL and
+// returning its expiry time for the frontend.
 func (s *Server) mediaURL(raw json.RawMessage) (any, error) {
 	var a struct {
 		Path      string `json:"path"`
@@ -1108,29 +1354,188 @@ func (s *Server) mediaURL(raw json.RawMessage) (any, error) {
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
-	tok, err := randomHex(mediaTokenSize)
+	tok, sess, err := s.newMediaToken(a.Path, a.SessionID, a.Surface)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	sess := &mediaSession{
-		Path:       model.NormalizePath(a.Path),
-		SessionID:  sessionOr(a.SessionID),
-		Surface:    surfaceOr(a.Surface),
-		CreatedAt:  now,
-		LastAccess: now,
-		IdleUntil:  now.Add(mediaIdleTTL),
-		ExpiresAt:  now.Add(mediaMaxLife),
-	}
-	s.mediaMu.Lock()
-	s.mediaTokens[tok] = sess
-	s.mediaMu.Unlock()
 	return map[string]any{
 		"url":       s.info.URL + "/media/" + tok,
 		"expiresAt": sess.ExpiresAt,
 	}, nil
 }
 
+// mediaInfo probes a media file using an ephemeral loopback stream URL and
+// returns the in-app playback URLs + codec/engine recommendations.
+func (s *Server) mediaInfo(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Path      string `json:"path"`
+		SessionID string `json:"sessionId"`
+		Surface   string `json:"surface"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	p := model.NormalizePath(a.Path)
+	if p == "/" {
+		return nil, APIErrorf("invalid_request", "a media file path is required")
+	}
+	if _, err := s.engine.Stat(ctx, p); err != nil {
+		return nil, err
+	}
+	tok, sess, err := s.newMediaToken(p, a.SessionID, a.Surface)
+	if err != nil {
+		return nil, err
+	}
+	directURL := s.info.URL + "/media/" + tok
+	transcodeURL := s.info.URL + "/transcode/" + tok
+	info := &model.PlaybackInfo{Path: p}
+	if probed, perr := s.engine.Media().ProbeURL(ctx, directURL); perr == nil && probed != nil {
+		info = probed
+		info.Path = p
+	} else {
+		// Probe unavailable: fall back to extension heuristics so the UI can
+		// still attempt direct webview playback before using the transcoder.
+		ext := strings.ToLower(filepath.Ext(p))
+		switch ext {
+		case ".mp4", ".m4v", ".mov", ".webm":
+			info.WebViewCompatible = true
+			info.RecommendedEngine = "webview"
+			info.Reason = "codec probe unavailable; trying direct webview playback"
+		default:
+			info.WebViewCompatible = false
+			info.RecommendedEngine = "transcode"
+			info.Reason = "codec probe unavailable; using in-app local transcode"
+		}
+		if perr != nil && !errors.Is(perr, model.ErrNotSupported) {
+			info.Reason = strings.TrimSpace(info.Reason + " (" + perr.Error() + ")")
+		}
+	}
+	return map[string]any{
+		"path":         p,
+		"mediaUrl":     directURL,
+		"transcodeUrl": transcodeURL,
+		"playback":     info,
+		"engine":       s.engine.Store().Settings().VideoPlayerEngine,
+		"expiresAt":    sess.ExpiresAt,
+		"hwEncoders":   s.engine.Media().HardwareEncoders(ctx),
+	}, nil
+}
+
+// handleTranscode streams an on-the-fly H.264/AAC fragmented MP4 produced by
+// the bundled ffmpeg into the in-app <video> player. Seeking is done by
+// reopening the URL with ?start=<seconds>; no full source download is required.
+func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !validLoopbackHost(r.Host) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	tok := strings.TrimPrefix(r.URL.Path, "/transcode/")
+	if tok == "" || strings.Contains(tok, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	s.mediaMu.Lock()
+	sess, ok := s.mediaTokens[tok]
+	if ok {
+		if now.After(sess.IdleUntil) || now.After(sess.ExpiresAt) {
+			delete(s.mediaTokens, tok)
+			ok = false
+		} else {
+			sess.LastAccess = now
+			sess.IdleUntil = now.Add(mediaIdleTTL)
+		}
+	}
+	s.mediaMu.Unlock()
+	if !ok {
+		http.Error(w, "stream expired", http.StatusNotFound)
+		return
+	}
+	startSec, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
+	if startSec < 0 || startSec > 24*3600 {
+		startSec = 0
+	}
+	maxHeight := 720
+	switch r.URL.Query().Get("quality") {
+	case "480", "480p":
+		maxHeight = 480
+	case "1080", "1080p":
+		maxHeight = 1080
+	case "original":
+		maxHeight = 0
+	case "720", "720p":
+		maxHeight = 720
+	}
+	videoKbps := 0
+	if maxHeight > 0 {
+		videoKbps = 2800
+		if maxHeight <= 480 {
+			videoKbps = 1200
+		}
+		if maxHeight >= 1080 {
+			videoKbps = 5000
+		}
+	}
+	hw := strings.TrimSpace(r.URL.Query().Get("hw"))
+	if hw == "" {
+		hw = "auto"
+	}
+	qualityLabel := "original"
+	if maxHeight > 0 {
+		qualityLabel = fmt.Sprintf("%dp", maxHeight)
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-SkyFiles-Engine", "ffmpeg-in-app")
+	w.Header().Set("X-SkyFiles-Quality", qualityLabel)
+	if r.Method == http.MethodHead {
+		// Do not spawn ffmpeg for a metadata-only probe request.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	directURL := s.info.URL + "/media/" + tok
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	_, stdout, err := s.engine.Media().StartTranscode(ctx, media.TranscodeOptions{
+		InputURL:         directURL,
+		StartSec:         startSec,
+		MaxHeight:        maxHeight,
+		VideoBitrateKbps: videoKbps,
+		AudioBitrateKbps: 128,
+		Hardware:         hw,
+	})
+	if err != nil {
+		http.Error(w, "transcode unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	defer stdout.Close()
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 64<<10)
+	for {
+		n, rerr := stdout.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
+}
+
+// mediaJanitor periodically expires idle/expired media tokens and abandoned
+// OAuth flows, and exits after the server is stopped.
 func (s *Server) mediaJanitor() {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -1165,6 +1570,10 @@ func (s *Server) mediaJanitor() {
 	}
 }
 
+// handleMedia serves byte-range streaming for a tokenized /media/ URL directly
+// from the engine so video elements can seek without downloading the file.
+// It enforces GET/HEAD, loopback Host validation, token expiry and no-store
+// security headers, then maps Range headers onto engine reads.
 func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

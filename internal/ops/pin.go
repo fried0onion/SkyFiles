@@ -10,7 +10,8 @@ import (
 )
 
 // Pin hydrates a file into the cache as a pinned full blob that is never
-// auto-evicted. The read lease is held only for the duration of hydration.
+// auto-evicted. The read lease is held only for the duration of hydration; the
+// staged copy is promoted atomically only after reaching the remote size.
 func (e *Engine) Pin(ctx context.Context, path, surface, session string) error {
 	p := model.NormalizePath(path)
 	if p == "/" {

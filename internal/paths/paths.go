@@ -19,18 +19,34 @@ import (
 
 // Layout is the single data root and its standard subdirectories.
 type Layout struct {
-	Root    string
-	Config  string
+	// Root contains every SkyFiles-owned file; all paths below are under it.
+	Root string
+	// Config holds non-secret configuration and the OS-integration manifest.
+	Config string
+	// Secrets holds the local vault key and encrypted credential blobs.
 	Secrets string
-	State   string
-	Cache   string
+	// State stores journals, daemon discovery data and persistent UI state.
+	State string
+	// Cache is the parent of content, thumbnail and generated-media caches;
+	// its size is governed by the configured cache limit and free-space reserve.
+	Cache string
+	// Content caches downloaded file bytes for hot/offline/stream access.
 	Content string
-	Thumbs  string
-	Media   string
+	// Thumbs stores locally generated preview images.
+	Thumbs string
+	// Media stores locally generated transcodes and derived playback media.
+	Media string
+	// Staging holds pending local edits and client-side upload parts awaiting
+	// an explicit upload or discard.
 	Staging string
+	// Runtime stores daemon addresses, locks and other transient process state.
 	Runtime string
-	Logs    string
-	Tmp     string
+	// Logs stores rotating application and helper logs.
+	Logs string
+	// Tmp is the SkyFiles-owned temporary directory also exported to child
+	// processes through ChildEnv.
+	Tmp string
+	// Updates stores downloaded application update artifacts.
 	Updates string
 }
 
@@ -117,7 +133,8 @@ func ChildEnv(l Layout) []string {
 	return out
 }
 
-// SecureTempFile is for tests only; production code must use Layout-aware helpers.
+// CanonicalRoot resolves l.Root to an absolute path and resolves symlinks when
+// the directory exists. It is used to compare roots for containment checks.
 func CanonicalRoot(l Layout) (string, error) {
 	p, err := filepath.EvalSymlinks(l.Root)
 	if err != nil {

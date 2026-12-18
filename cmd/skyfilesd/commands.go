@@ -12,23 +12,31 @@ import (
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/model"
+	"github.com/fried0onion/SkyFiles/internal/paths"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
 
 type stringSlice []string
 
+// String returns the collected values joined by commas for flag printing.
 func (s *stringSlice) String() string { return strings.Join(*s, ",") }
+
+// Set appends one repeatable flag value and reports success.
 func (s *stringSlice) Set(v string) error {
 	*s = append(*s, v)
 	return nil
 }
 
+// newFlagSet creates a flag set that writes parse errors to stderr and does
+// not exit the process, so command errors can be returned to main.
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	return fs
 }
 
+// humanSize formats a byte count as a compact binary-unit string such as
+// "1.5 MB", returning "-" for negative values.
 func humanSize(n int64) string {
 	if n < 0 {
 		return "-"
@@ -52,6 +60,8 @@ func humanSize(n int64) string {
 
 // ----------------------------------------------------------------- status
 
+// cmdStatus queries the daemon bootstrap snapshot and prints version, daemon
+// uptime, data root, configured accounts and active mounts.
 func cmdStatus(_ []string, stdout, stderr io.Writer) error {
 	client, info, err := connect()
 	if err != nil {
@@ -102,6 +112,8 @@ func cmdStatus(_ []string, stdout, stderr io.Writer) error {
 
 // --------------------------------------------------------------- accounts
 
+// printProviders lists registered providers with their configuration and
+// secret field metadata so users know which --set/--secret flags to pass.
 func printProviders(w io.Writer) {
 	specs := providers.Specs()
 	if len(specs) == 0 {
@@ -148,6 +160,8 @@ func printProviders(w io.Writer) {
 	}
 }
 
+// cmdAccounts dispatches the accounts subcommands (providers, list, add,
+// remove), printing providers when no subcommand is given.
 func cmdAccounts(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printProviders(stdout)
@@ -183,6 +197,8 @@ func cmdAccounts(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+// parseKV splits a key=value flag argument, rejecting arguments without an
+// equals sign or with an empty key.
 func parseKV(arg string) (string, string, error) {
 	key, val, ok := strings.Cut(arg, "=")
 	key = strings.TrimSpace(key)
@@ -192,6 +208,9 @@ func parseKV(arg string) (string, string, error) {
 	return key, val, nil
 }
 
+// cmdAccountsAdd parses provider/name/alias and repeatable --set/--secret
+// key=value flags, routes values according to the provider spec and asks the
+// daemon to add and connection-test the account.
 func cmdAccountsAdd(args []string, stdout, stderr io.Writer) error {
 	provider := ""
 	rest := args
@@ -277,6 +296,8 @@ func cmdAccountsAdd(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdAccountsRemove removes a configured account by ID or name through the
+// daemon and prints its identity.
 func cmdAccountsRemove(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd accounts remove <id|name>")
@@ -291,6 +312,8 @@ func cmdAccountsRemove(args []string, stdout, stderr io.Writer) error {
 
 // ------------------------------------------------------------------ files
 
+// cmdLS lists a unified directory (default "/") and prints a size/modified/
+// account table.
 func cmdLS(args []string, stdout, stderr io.Writer) error {
 	path := "/"
 	if len(args) > 1 {
@@ -307,6 +330,8 @@ func cmdLS(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// printFileTable writes a tab-aligned listing of remote files with directory
+// suffixes and human-readable sizes.
 func printFileTable(w io.Writer, files []model.RemoteFile) {
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tSIZE\tMODIFIED\tACCOUNT")
@@ -341,6 +366,8 @@ func printFileTable(w io.Writer, files []model.RemoteFile) {
 	_ = tw.Flush()
 }
 
+// cmdStat prints metadata for one unified path, including type, size, times,
+// MIME type, account and provider details when present.
 func cmdStat(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd stat <path>")
@@ -389,6 +416,8 @@ func cmdStat(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdSearch searches under a path (default "/") for a query and prints up to
+// 200 matching entries as a file table.
 func cmdSearch(args []string, stdout, stderr io.Writer) error {
 	if len(args) < 1 || len(args) > 2 {
 		return fmt.Errorf("usage: skyfilesd search <query> [path]")
@@ -406,6 +435,8 @@ func cmdSearch(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdCat streams a unified file to stdout in 4 MiB chunks via the compatibility
+// read API, decoding base64 responses.
 func cmdCat(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd cat <path>")
@@ -450,11 +481,39 @@ func cmdCat(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdGet downloads a remote file to a local path through the verified,
+// resumable transfer manager (partial data stays under the SkyFiles data root
+// and resumes if rerun). A destination of "-" streams to stdout via the
+// compatibility API because stdout cannot be resumed to disk.
 func cmdGet(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: skyfilesd get <remote> <local>")
 	}
 	remote, local := args[0], args[1]
+	if local != "-" {
+		// Resumable range download directly to the destination; partial data
+		// and journals stay under the SkyFiles data root and resume if rerun.
+		var res struct {
+			Destination  string `json:"destination"`
+			Size         int64  `json:"size"`
+			SHA256       string `json:"sha256"`
+			Verified     bool   `json:"verified"`
+			Verification string `json:"verification"`
+			Resumed      bool   `json:"resumed"`
+			BytesFetched int64  `json:"bytesFetched"`
+		}
+		if err := callDaemon("transfers.download", map[string]any{
+			"path": remote, "destination": local, "surface": "cli", "sessionId": "cli",
+		}, &res); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "saved %s (%s, resumed=%v, verified=%v %s)\n", res.Destination, humanSize(res.Size), res.Resumed, res.Verified, res.Verification)
+		if res.SHA256 != "" {
+			fmt.Fprintf(stdout, "sha256: %s\n", res.SHA256)
+		}
+		return nil
+	}
+	// stdout streaming cannot be resumed to disk; use the compatibility API.
 	var r struct {
 		Path string `json:"path"`
 		Name string `json:"name"`
@@ -468,19 +527,15 @@ func cmdGet(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("decode download: %w", err)
 	}
-	if local == "-" {
-		if _, err := stdout.Write(data); err != nil {
-			return err
-		}
-		return nil
+	if _, err := stdout.Write(data); err != nil {
+		return err
 	}
-	if err := os.WriteFile(local, data, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", local, err)
-	}
-	fmt.Fprintf(stdout, "saved %s (%s)\n", local, humanSize(int64(len(data))))
 	return nil
 }
 
+// cmdPut uploads a local file via the resumable chunked session API, supporting
+// --no-overwrite and "-" for stdin. Stdin is buffered inside layout.Tmp under
+// the SkyFiles data root (never the OS temp directory) and removed afterwards.
 func cmdPut(args []string, stdout, stderr io.Writer) error {
 	noOverwrite := false
 	var positional []string
@@ -499,30 +554,63 @@ func cmdPut(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("usage: skyfilesd put <local> <remote> [--no-overwrite]")
 	}
 	local, remote := positional[0], positional[1]
-	var data []byte
-	var err error
+	uploadPath := local
+	cleanup := ""
 	if local == "-" {
-		data, err = io.ReadAll(os.Stdin)
-	} else {
-		data, err = os.ReadFile(local)
+		// Buffer stdin inside the SkyFiles data root (never OS temp).
+		layout := currentLayout()
+		if err := paths.Ensure(layout); err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp(layout.Tmp, "cli-upload-*")
+		if err != nil {
+			return err
+		}
+		cleanup = tmp.Name()
+		if _, err := io.Copy(tmp, os.Stdin); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(cleanup)
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(cleanup)
+			return err
+		}
+		uploadPath = cleanup
 	}
-	if err != nil {
-		return fmt.Errorf("read %s: %w", local, err)
+	defer func() {
+		if cleanup != "" {
+			_ = os.Remove(cleanup)
+		}
+	}()
+	var res struct {
+		File struct {
+			Size int64 `json:"size"`
+		} `json:"file"`
+		SHA256       string `json:"sha256"`
+		Verified     bool   `json:"verified"`
+		Verification string `json:"verification"`
+		Resumed      bool   `json:"resumed"`
+		Resumable    bool   `json:"resumable"`
 	}
-	err = callDaemon("files.upload", map[string]any{
+	if err := callDaemon("uploads.uploadLocal", map[string]any{
+		"localPath": uploadPath,
 		"path":      remote,
-		"data":      base64.StdEncoding.EncodeToString(data),
 		"overwrite": !noOverwrite,
 		"surface":   "cli",
 		"sessionId": "cli",
-	}, nil)
-	if err != nil {
+	}, &res); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "uploaded %s (%s) to %s\n", local, humanSize(int64(len(data))), remote)
+	fmt.Fprintf(stdout, "uploaded %s (%s) to %s (verified=%v %s, resumed=%v, resumable=%v)\n",
+		local, humanSize(res.File.Size), remote, res.Verified, res.Verification, res.Resumed, res.Resumable)
+	if res.SHA256 != "" {
+		fmt.Fprintf(stdout, "sha256: %s\n", res.SHA256)
+	}
 	return nil
 }
 
+// cmdMkdir creates a directory at a unified path.
 func cmdMkdir(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd mkdir <path>")
@@ -538,6 +626,7 @@ func cmdMkdir(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdRm deletes a file or directory tree at a unified path.
 func cmdRm(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd rm <path>")
@@ -553,6 +642,7 @@ func cmdRm(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdMv moves or renames an entry between unified paths.
 func cmdMv(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: skyfilesd mv <src> <dst>")
@@ -569,6 +659,7 @@ func cmdMv(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdCp copies an entry between unified paths.
 func cmdCp(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: skyfilesd cp <src> <dst>")
@@ -585,6 +676,8 @@ func cmdCp(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdThumb fetches a cached/generated thumbnail and writes it to a local file
+// or stdout when the destination is "-".
 func cmdThumb(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: skyfilesd thumb <remote> <local>")
@@ -614,6 +707,8 @@ func cmdThumb(args []string, stdout, stderr io.Writer) error {
 
 // ----------------------------------------------------------------- mounts
 
+// cmdMount creates a FUSE or WebDAV mount for a scope via the daemon and
+// prints its ID, location and connection details.
 func cmdMount(args []string, stdout, stderr io.Writer) error {
 	scope, mode, target, err := parseMountArgs(args)
 	if err != nil {
@@ -631,10 +726,13 @@ func cmdMount(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdMountAll mounts the combined "all" scope using the same flags as cmdMount.
 func cmdMountAll(args []string, stdout, stderr io.Writer) error {
 	return cmdMount(append([]string{"all"}, args...), stdout, stderr)
 }
 
+// parseMountArgs parses mount flags (--scope, --mode, --target) and an optional
+// positional scope, rejecting duplicate/conflicting scopes and invalid modes.
 func parseMountArgs(args []string) (scope, mode, target string, err error) {
 	scopeFlag := ""
 	positional := ""
@@ -703,6 +801,8 @@ func parseMountArgs(args []string) (scope, mode, target string, err error) {
 	return scope, mode, target, nil
 }
 
+// printMountRecord prints a newly created mount, including WebDAV Basic-auth
+// credentials or a FUSE mountpoint hint.
 func printMountRecord(w io.Writer, rec model.MountRecord) {
 	fmt.Fprintf(w, "Mounted %s (%s) using %s\n", rec.ScopeName, rec.Scope, rec.Mode)
 	fmt.Fprintf(w, "Mount ID: %s\n", rec.ID)
@@ -717,6 +817,7 @@ func printMountRecord(w io.Writer, rec model.MountRecord) {
 	}
 }
 
+// cmdMounts lists active mounts in a tab-aligned table.
 func cmdMounts(args []string, stdout, stderr io.Writer) error {
 	var mounts []model.MountRecord
 	if err := callDaemon("mounts.list", nil, &mounts); err != nil {
@@ -742,6 +843,8 @@ func cmdMounts(args []string, stdout, stderr io.Writer) error {
 	return tw.Flush()
 }
 
+// cmdUnmount stops mounts matching an ID, location or scope name/ID; location
+// matching ignores trailing slashes and scope matching is case-insensitive.
 func cmdUnmount(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: skyfilesd unmount <id|location|scope>")

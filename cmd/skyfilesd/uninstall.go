@@ -10,6 +10,9 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/uninstall"
 )
 
+// cmdUninstall prints the local-data cleanup plan for the selected mode and,
+// only when --yes is passed, executes it. Without --force, dirty staging blocks
+// execution so unsaved edits are not silently discarded.
 func cmdUninstall(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("uninstall", stderr)
 	mode := fs.String("mode", string(uninstall.ModeEverything), "everything | keep-settings | keep-data")

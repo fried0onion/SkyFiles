@@ -23,6 +23,8 @@ import (
 
 const commandTimeout = 5 * time.Minute
 
+// main runs the CLI entrypoint, printing errors to stderr and exiting non-zero
+// on failure while treating flag.ErrHelp as a clean exit.
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -33,6 +35,8 @@ func main() {
 	}
 }
 
+// run dispatches a CLI command line to its handler, writing human-readable
+// output to stdout and diagnostics/usage errors to stderr.
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printUsage(stdout)
@@ -88,6 +92,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdMounts(rest, stdout, stderr)
 	case "unmount":
 		return cmdUnmount(rest, stdout, stderr)
+	case "transfers":
+		return cmdTransfers(rest, stdout, stderr)
 	case "uninstall":
 		return cmdUninstall(rest, stdout, stderr)
 	default:
@@ -95,6 +101,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+// printUsage writes the command reference for skyfilesd to w.
 func printUsage(w io.Writer) {
 	fmt.Fprintf(w, `SkyFiles daemon and CLI (%s)
 
@@ -135,16 +142,24 @@ Mounts:
   mounts                      List active mounts
   unmount <id|location|scope> Unmount a drive or WebDAV server
 
+Transfers:
+  transfers [list|summary|clear-history]
+                              Show active/historical transfers and bandwidth
+
 Data lifecycle:
   uninstall [--mode everything|keep-settings|keep-data] [--force] [--yes]
                               Show or perform cleanup of local data and OS integration
 `, model.AppVersion)
 }
 
+// currentLayout resolves the paths.Layout for this process from the
+// environment (defaulting to the platform data root).
 func currentLayout() paths.Layout {
 	return paths.New("")
 }
 
+// connect discovers the running daemon or starts one in the background, using
+// a bounded startup timeout.
 func connect() (*daemon.Client, model.DaemonInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -155,6 +170,8 @@ func connect() (*daemon.Client, model.DaemonInfo, error) {
 	return client, info, nil
 }
 
+// callDaemon ensures a daemon is running and invokes one method with the
+// standard CLI command timeout, decoding the result into out when non-nil.
 func callDaemon(method string, args any, out any) error {
 	client, _, err := connect()
 	if err != nil {
@@ -165,6 +182,9 @@ func callDaemon(method string, args any, out any) error {
 	return client.Call(ctx, method, args, out)
 }
 
+// runServe runs the daemon in the foreground, initializes the config store,
+// engine, mount manager and HTTP server, and waits for SIGINT/SIGTERM before
+// performing a bounded graceful shutdown.
 func runServe(_ []string, stdout, stderr io.Writer) error {
 	layout := currentLayout()
 	if err := paths.Ensure(layout); err != nil {
@@ -208,6 +228,8 @@ func runServe(_ []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdStart ensures the background daemon is running and reports its address
+// and PID (starting it via EnsureRunning when necessary).
 func cmdStart(_ []string, stdout, stderr io.Writer) error {
 	_, info, err := connect()
 	if err != nil {
@@ -217,6 +239,8 @@ func cmdStart(_ []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// cmdStop asks a running daemon to shut down and waits for it to stop,
+// printing a friendly message when no daemon is running.
 func cmdStop(_ []string, stdout, stderr io.Writer) error {
 	layout := currentLayout()
 	if _, _, err := daemon.Discover(layout); err != nil {

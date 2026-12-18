@@ -23,13 +23,14 @@ import { useApp } from '../state/store';
 import { FileGlyph } from './FileItems';
 import { ProviderGlyph } from './ProviderGlyph';
 import { Thumbnail } from './Thumbnail';
+import { TransfersPanel } from './TransfersPanel';
 
 /* ------------------------------------------------------------------ */
 /* Single item: preview, actions, lock banner                          */
 /* ------------------------------------------------------------------ */
 
 function PreviewBlock({ file }: { file: RemoteFile }) {
-  const { openExternally, openLightbox } = useApp();
+  const { openLightbox } = useApp();
   const art = file.preview?.art ?? 'none';
   const isImage = art === 'image';
   const isVideo = art === 'video';
@@ -40,7 +41,7 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
     : isImage
       ? 'Local 720p thumbnail · click to open full screen'
       : isVideo
-        ? `Poster frame${duration ? ` · ${duration}` : ''} · opens in the native player`
+        ? `Poster frame${duration ? ` · ${duration}` : ''} · plays in the in-app player`
         : 'Local 720p thumbnail · generated on this device only';
 
   if (isImage || isVideo) {
@@ -49,8 +50,8 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
         <button
           type="button"
           className={cx('insp-preview', 'insp-preview--interactive', isVideo && 'is-video')}
-          onClick={() => (isImage ? openLightbox(file) : void openExternally(file, 'open'))}
-          title={isImage ? 'Open full screen' : 'Play video'}
+          onClick={() => openLightbox(file)}
+          title={isImage ? 'Open full screen' : 'Play video in SkyFiles'}
           aria-label={isImage ? `Open ${file.name} full screen` : `Play ${file.name}`}
         >
           <Thumbnail file={file} />
@@ -129,19 +130,21 @@ function SingleDetails({ file }: { file: RemoteFile }) {
   const handleOpen = () => {
     if (file.isDir) {
       openItem(file);
-    } else if (art === 'image') {
+    } else if (art === 'image' || art === 'video') {
       openLightbox(file);
     } else {
       void openExternally(file, 'open');
     }
   };
 
-  const openLabel = file.isDir ? 'Open folder' : art === 'image' ? 'Open' : 'Open';
+  const openLabel = file.isDir ? 'Open folder' : art === 'video' ? 'Play' : 'Open';
   const openTitle = file.isDir
     ? 'Open this folder in the file browser'
     : art === 'image'
       ? 'Open full screen'
-      : 'Open in the default app (demo)';
+      : art === 'video'
+        ? 'Play in the in-app player'
+        : 'Open in the default app (demo)';
   const editTitle = readLocked
     ? 'Read only while opened in a mounted drive. Editing is unavailable until it closes.'
     : writeLocked
@@ -183,7 +186,14 @@ function SingleDetails({ file }: { file: RemoteFile }) {
         ) : (
           <>
             <button type="button" className="btn btn-primary insp-open" onClick={handleOpen} title={openTitle}>
-              {art === 'image' ? <Maximize2 size={14.5} /> : <ExternalLink size={15} />} {openLabel}
+              {art === 'image' ? (
+                <Maximize2 size={14.5} />
+              ) : art === 'video' ? (
+                <Play size={14.5} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <ExternalLink size={15} />
+              )}{' '}
+              {openLabel}
             </button>
             <button
               type="button"
@@ -473,10 +483,19 @@ function InspectorEmpty() {
 }
 
 export function Inspector() {
-  const { inspectorOpen, inspectorTab, setInspectorTab, setInspectorOpen, selectedFiles, primaryFile } = useApp();
+  const {
+    inspectorOpen,
+    inspectorTab,
+    setInspectorTab,
+    setInspectorOpen,
+    selectedFiles,
+    primaryFile,
+    transferSummary,
+  } = useApp();
   if (!inspectorOpen) return null;
 
   const count = selectedFiles.length;
+  const activeTransfers = transferSummary?.activeCount ?? 0;
 
   return (
     <aside className="inspector" aria-label="Inspector">
@@ -500,6 +519,16 @@ export function Inspector() {
           >
             Activity
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === 'transfers'}
+            className={cx('insp-tab', 'insp-tab--transfers', inspectorTab === 'transfers' && 'is-active')}
+            onClick={() => setInspectorTab('transfers')}
+          >
+            Transfers
+            {activeTransfers > 0 ? <span className="insp-tab-dot" aria-label={`${activeTransfers} active`} /> : null}
+          </button>
         </div>
         <button
           type="button"
@@ -512,21 +541,25 @@ export function Inspector() {
         </button>
       </header>
 
-      <div className="inspector-body">
-        {count === 0 ? (
-          <InspectorEmpty />
-        ) : count > 1 ? (
-          <MultiInspector files={selectedFiles} />
-        ) : primaryFile ? (
-          inspectorTab === 'details' ? (
-            <SingleDetails file={primaryFile} />
+      {inspectorTab === 'transfers' ? (
+        <TransfersPanel />
+      ) : (
+        <div className="inspector-body">
+          {count === 0 ? (
+            <InspectorEmpty />
+          ) : count > 1 ? (
+            <MultiInspector files={selectedFiles} />
+          ) : primaryFile ? (
+            inspectorTab === 'details' ? (
+              <SingleDetails file={primaryFile} />
+            ) : (
+              <SingleActivity file={primaryFile} />
+            )
           ) : (
-            <SingleActivity file={primaryFile} />
-          )
-        ) : (
-          <InspectorEmpty />
-        )}
-      </div>
+            <InspectorEmpty />
+          )}
+        </div>
+      )}
     </aside>
   );
 }

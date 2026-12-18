@@ -9,6 +9,7 @@ import {
   Maximize2,
   Pencil,
   Pin,
+  Play,
   PinOff,
   Star,
   Trash2,
@@ -129,6 +130,13 @@ export function ContextMenu() {
         key: 'open',
         label: 'Open full screen',
         icon: <Maximize2 size={14} />,
+        onClick: () => openLightbox(single),
+      });
+    } else if (single.preview?.art === 'video') {
+      entries.push({
+        key: 'open',
+        label: 'Play in SkyFiles',
+        icon: <Play size={14} fill="currentColor" strokeWidth={0} />,
         onClick: () => openLightbox(single),
       });
     } else {

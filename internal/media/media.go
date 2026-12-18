@@ -24,8 +24,11 @@ import (
 )
 
 const (
-	// ThumbnailMaxWidth and ThumbnailMaxHeight define the single 720p box.
-	ThumbnailMaxWidth  = 1280
+	// ThumbnailMaxWidth is the maximum width in pixels of the single 720p
+	// thumbnail tier.
+	ThumbnailMaxWidth = 1280
+	// ThumbnailMaxHeight is the maximum height in pixels of the single 720p
+	// thumbnail tier.
 	ThumbnailMaxHeight = 720
 
 	maxImageFetch = 64 << 20 // 64 MiB
@@ -33,7 +36,10 @@ const (
 	ffmpegTimeout = 45 * time.Second
 )
 
-// Service wraps ffmpeg/ffprobe for thumbnail generation and probing.
+// Service wraps ffmpeg/ffprobe for thumbnail generation, media probing and
+// in-app transcoding. All temporary files and work directories stay under
+// layout.Tmp, and ffmpeg work is bounded by a small semaphore to avoid
+// spawning unbounded concurrent processes.
 type Service struct {
 	layout      paths.Layout
 	ffmpegPath  string
@@ -115,12 +121,14 @@ func toolUsable(p string) bool {
 	return st.Mode()&0o111 != 0
 }
 
-// Available reports whether ffmpeg is usable.
+// Available reports whether ffmpeg is usable. It is nil-safe and returns false
+// for a nil receiver.
 func (s *Service) Available() bool {
 	return s != nil && !s.disabled && s.ffmpegPath != ""
 }
 
-// FFmpegPath returns the resolved ffmpeg binary path.
+// FFmpegPath returns the resolved ffmpeg binary path, or an empty string for a
+// nil receiver.
 func (s *Service) FFmpegPath() string {
 	if s == nil {
 		return ""
@@ -204,7 +212,9 @@ func (s *Service) runFFmpeg(runCtx context.Context, workDir, src, outName string
 }
 
 // GenerateThumbnailFromFile creates a single 720p thumbnail image from a
-// local media file. It prefers WebP (libwebp) and falls back to JPEG.
+// local media file. It prefers WebP (libwebp) and falls back to JPEG, uses a
+// temporary work directory under layout.Tmp, and returns model.ErrUnavailable
+// when ffmpeg is not usable.
 func (s *Service) GenerateThumbnailFromFile(ctx context.Context, srcPath, ext string) ([]byte, error) {
 	if !s.Available() {
 		return nil, fmt.Errorf("%w: ffmpeg is not available", model.ErrUnavailable)
@@ -300,8 +310,9 @@ func sanitizeExt(ext string) string {
 	return "." + ext
 }
 
-// GenerateThumbnailFromBytes writes data to a temp file under layout.Tmp and
-// generates a thumbnail from it.
+// GenerateThumbnailFromBytes writes data to a sanitized temp file under
+// layout.Tmp and generates a thumbnail from it, cleaning up the temp directory
+// afterwards.
 func (s *Service) GenerateThumbnailFromBytes(ctx context.Context, data []byte, ext string) ([]byte, error) {
 	if !s.Available() {
 		return nil, fmt.Errorf("%w: ffmpeg is not available", model.ErrUnavailable)
@@ -386,7 +397,9 @@ func (s *Service) GenerateThumbnailFromRange(ctx context.Context, fetch func(off
 	return s.GenerateThumbnailFromFile(ctx, inputPath, ext)
 }
 
-// Probe returns basic media metadata using ffprobe.
+// Probe returns basic media metadata using ffprobe: the duration in seconds
+// and the first video stream's width and height. It runs from layout.Tmp with
+// a bounded timeout and returns model.ErrUnavailable when ffprobe is missing.
 func (s *Service) Probe(ctx context.Context, srcPath string) (durationSec float64, width, height int, err error) {
 	if s == nil || s.ffprobePath == "" || !toolUsable(s.ffprobePath) {
 		return 0, 0, 0, fmt.Errorf("%w: ffprobe is not available", model.ErrUnavailable)

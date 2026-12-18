@@ -20,9 +20,11 @@ import (
 	"golang.org/x/net/webdav"
 )
 
-// startWebDAV starts an in-process loopback WebDAV server for scope. It returns
-// the base URL, a cancel function, a closer and a channel closed when serving
-// stops.
+// startWebDAV starts an in-process loopback WebDAV server for scope protected
+// by HTTP Basic auth using token. It returns the base URL, a cancel function,
+// a closer and a channel closed when serving stops. The closer attempts a
+// graceful HTTP shutdown and then force-closes lingering streaming/keep-alive
+// connections so unmount always completes.
 func startWebDAV(engine *ops.Engine, scope, sessionID, token string) (location string, cancel context.CancelFunc, closer func() error, done <-chan struct{}, err error) {
 	fs := &opsFS{
 		engine:    engine,
@@ -58,12 +60,14 @@ func startWebDAV(engine *ops.Engine, scope, sessionID, token string) (location s
 	closeFn := func() error {
 		var closeErr error
 		once.Do(func() {
-			ctx, c := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, c := context.WithTimeout(context.Background(), 2*time.Second)
 			defer c()
 			if shutdownErr := srv.Shutdown(ctx); shutdownErr != nil {
-				_ = srv.Close()
-				if !errors.Is(shutdownErr, http.ErrServerClosed) {
-					closeErr = shutdownErr
+				// Active keep-alive/streaming clients can hold graceful shutdown
+				// open. Force-close their connections; the mount is going away,
+				// so a completed Close means the unmount succeeded.
+				if forceErr := srv.Close(); forceErr != nil && !errors.Is(forceErr, http.ErrServerClosed) {
+					closeErr = forceErr
 				}
 			}
 			select {
@@ -152,12 +156,23 @@ type davFileInfo struct {
 	modTime time.Time
 }
 
-func (fi *davFileInfo) Name() string       { return fi.name }
-func (fi *davFileInfo) Size() int64        { return fi.size }
-func (fi *davFileInfo) Mode() os.FileMode  { return fi.mode }
+// Name returns the base name exposed to WebDAV clients.
+func (fi *davFileInfo) Name() string { return fi.name }
+
+// Size returns the file size in bytes, or zero for directories.
+func (fi *davFileInfo) Size() int64 { return fi.size }
+
+// Mode returns the synthetic Unix mode (directory 0755 or file 0644).
+func (fi *davFileInfo) Mode() os.FileMode { return fi.mode }
+
+// ModTime returns the remote modification time, or the zero time if unknown.
 func (fi *davFileInfo) ModTime() time.Time { return fi.modTime }
-func (fi *davFileInfo) IsDir() bool        { return fi.mode.IsDir() }
-func (fi *davFileInfo) Sys() any           { return nil }
+
+// IsDir reports whether the entry is a directory.
+func (fi *davFileInfo) IsDir() bool { return fi.mode.IsDir() }
+
+// Sys returns nil; SkyFiles exposes no platform-specific file metadata.
+func (fi *davFileInfo) Sys() any { return nil }
 
 func davInfoFromRemote(rf model.RemoteFile, fallbackName string) *davFileInfo {
 	name := rf.Name
@@ -181,6 +196,8 @@ func davInfoFromRemote(rf model.RemoteFile, fallbackName string) *davFileInfo {
 	return &davFileInfo{name: name, size: size, mode: mode, modTime: mod}
 }
 
+// Stat returns metadata for a mount-relative path, synthesizing a root entry
+// when the selected scope has no explicit root object.
 func (f *opsFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	u, fsPath, err := f.unified(name)
 	if err != nil {
@@ -199,6 +216,8 @@ func (f *opsFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	return davInfoFromRemote(rf, fallback), nil
 }
 
+// Mkdir creates a directory at a mount-relative path; the virtual root cannot
+// be created again.
 func (f *opsFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
 	u, fsPath, err := f.unified(name)
 	if err != nil {
@@ -217,6 +236,8 @@ func hasWriteFlag(flag int) bool {
 	return flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0
 }
 
+// OpenFile opens a file or directory for WebDAV, mapping write/create/truncate/
+// append flags onto Engine handles and opaque per-open file handles.
 func (f *opsFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
 	u, fsPath, err := f.unified(name)
 	if err != nil {
@@ -326,6 +347,8 @@ func (f *opsFS) OpenFile(ctx context.Context, name string, flag int, perm os.Fil
 	}, nil
 }
 
+// RemoveAll deletes a file or directory tree, refusing to remove the virtual
+// root.
 func (f *opsFS) RemoveAll(ctx context.Context, name string) error {
 	u, fsPath, err := f.unified(name)
 	if err != nil {
@@ -340,6 +363,8 @@ func (f *opsFS) RemoveAll(ctx context.Context, name string) error {
 	return nil
 }
 
+// Rename moves or renames an entry between mount-relative paths, refusing to
+// move the virtual root.
 func (f *opsFS) Rename(ctx context.Context, oldName, newName string) error {
 	oldU, oldFSPath, err := f.unified(oldName)
 	if err != nil {
@@ -386,6 +411,8 @@ func (d *davFile) fileCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(base), 60*time.Second)
 }
 
+// Read reads up to len(p) bytes from the current offset through the underlying
+// Engine handle, using a bounded timeout independent of the request context.
 func (d *davFile) Read(p []byte) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -415,6 +442,8 @@ func (d *davFile) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Write writes p at the current offset (or end of file for O_APPEND handles)
+// into the underlying staged Engine handle and updates cached size metadata.
 func (d *davFile) Write(p []byte) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -448,6 +477,8 @@ func (d *davFile) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// Seek moves the handle's read/write offset according to whence, rejecting
+// negative resulting positions and directory handles.
 func (d *davFile) Seek(offset int64, whence int) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -475,6 +506,9 @@ func (d *davFile) Seek(offset int64, whence int) (int64, error) {
 	return pos, nil
 }
 
+// Close flushes and releases the Engine handle if this open owns one. It is
+// idempotent, and uses a bounded background context so a completed WebDAV close
+// is not lost while flushing staged edits.
 func (d *davFile) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -500,6 +534,8 @@ func (d *davFile) Close() error {
 	return nil
 }
 
+// Stat returns the handle's cached file info, reflecting writes made through
+// this open.
 func (d *davFile) Stat() (os.FileInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -520,6 +556,8 @@ func (d *davFile) Stat() (os.FileInfo, error) {
 	return info, nil
 }
 
+// Readdir lists directory entries, lazily snapshotting the remote listing and
+// supporting both count-limited and all-at-once reads.
 func (d *davFile) Readdir(count int) ([]os.FileInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

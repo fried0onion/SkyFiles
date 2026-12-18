@@ -11,42 +11,65 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
-// MountManager is the mount subsystem consumed by the daemon.
+// MountManager is the mount subsystem consumed by the daemon. It is
+// implemented by the in-process mount manager and can be replaced in tests.
 type MountManager interface {
+	// List returns live mount records.
 	List() []model.MountRecord
+	// Mount creates a mount for scope using mode and optional target.
 	Mount(ctx context.Context, scope, mode, target string) (model.MountRecord, error)
+	// Unmount stops the mount matching idOrLocation.
 	Unmount(ctx context.Context, idOrLocation string) error
+	// Shutdown unmounts all mounts and prevents new ones.
 	Shutdown(ctx context.Context) error
 }
 
-// Request is the envelope for every POST /api/v1/call request.
+// Request is the envelope for every POST /api/v1/call request. The bearer
+// token travels in the Authorization header, not in this body.
 type Request struct {
+	// Method is the daemon method name (for example "files.list").
 	Method string `json:"method"`
-	Args   any    `json:"args"`
+	// Args is the JSON object with method-specific arguments; null maps to
+	// empty arguments on the server.
+	Args any `json:"args"`
 }
 
-// Response is the envelope returned by the daemon.
+// Response is the envelope returned by the daemon. Exactly one of Result or
+// Error is meaningful depending on OK.
 type Response struct {
-	OK     bool      `json:"ok"`
-	Result any       `json:"result,omitempty"`
-	Error  *APIError `json:"error,omitempty"`
+	// OK reports whether the call succeeded.
+	OK bool `json:"ok"`
+	// Result holds the method result on success; omitted when nil.
+	Result any `json:"result,omitempty"`
+	// Error holds a coded error on failure; omitted on success.
+	Error *APIError `json:"error,omitempty"`
 }
 
-// APIError is a serializable error returned by the daemon.
+// APIError is a serializable error returned by the daemon. Code is stable for
+// frontend branching and Unwrap maps it back to model sentinel errors.
 type APIError struct {
-	Code    string       `json:"code"`
-	Message string       `json:"message"`
-	Locked  *LockedBrief `json:"locked,omitempty"`
+	// Code is the machine-readable error category (for example "not_found").
+	Code string `json:"code"`
+	// Message is the human-readable error text.
+	Message string `json:"message"`
+	// Locked carries lease-holder details for lock conflicts; nil otherwise.
+	Locked *LockedBrief `json:"locked,omitempty"`
 }
 
-// LockedBrief carries lease-holder details for lock conflicts.
+// LockedBrief carries lease-holder details for lock conflicts so clients can
+// explain which surface/session is holding a path.
 type LockedBrief struct {
-	Path    string `json:"path,omitempty"`
-	Holder  string `json:"holder,omitempty"`
-	Mode    string `json:"mode,omitempty"`
+	// Path is the unified VFS path that is leased.
+	Path string `json:"path,omitempty"`
+	// Holder is the human-readable owner label, falling back to the session ID.
+	Holder string `json:"holder,omitempty"`
+	// Mode is the conflicting lease mode ("read" or "write").
+	Mode string `json:"mode,omitempty"`
+	// Surface identifies the surface holding the lease.
 	Surface string `json:"surface,omitempty"`
 }
 
+// Error returns the human-readable error message.
 func (e *APIError) Error() string { return e.Message }
 
 // Unwrap lets consumers use errors.Is(err, model.ErrX) on API errors.
@@ -72,6 +95,8 @@ func (e *APIError) Unwrap() error {
 		return model.ErrInsufficientStorage
 	case "conflict":
 		return model.ErrConflict
+	case "integrity":
+		return model.ErrIntegrity
 	case "invalid_path":
 		return model.ErrInvalidPath
 	case "auth":
@@ -112,6 +137,8 @@ func codeForError(err error) string {
 		return "insufficient_storage"
 	case errors.Is(err, model.ErrConflict):
 		return "conflict"
+	case errors.Is(err, model.ErrIntegrity):
+		return "integrity"
 	case errors.Is(err, model.ErrInvalidPath):
 		return "invalid_path"
 	case errors.Is(err, model.ErrAuth):
@@ -139,7 +166,8 @@ func apiErrorFrom(err error) *APIError {
 	return out
 }
 
-// APIErrorf creates a coded API error.
+// APIErrorf creates a coded API error. Codes that match a model sentinel in
+// Unwrap remain usable with errors.Is on the client side.
 func APIErrorf(code, format string, args ...any) *APIError {
 	return &APIError{Code: code, Message: fmt.Sprintf(format, args...)}
 }

@@ -177,7 +177,11 @@ func fillFuseStat(stat *fuse.Stat_t, isDir bool, size int64, mod time.Time) {
 	}
 }
 
+// Init implements the cgofuse filesystem lifecycle hook; no setup is needed.
 func (f *fuseFS) Init() {}
+
+// Destroy closes any remaining open Engine handles so their leases and staged
+// edits are released when the FUSE host tears down the filesystem.
 func (f *fuseFS) Destroy() {
 	f.mu.Lock()
 	handles := make([]*fuseHandle, 0, len(f.handles))
@@ -195,6 +199,8 @@ func (f *fuseFS) Destroy() {
 	}
 }
 
+// Statfs fills synthetic filesystem statistics with a fixed 4 GiB capacity so
+// applications that check free space can make progress.
 func (f *fuseFS) Statfs(path string, stat *fuse.Statfs_t) int {
 	const blockSize = 4096
 	const blocks = uint64(1 << 20) // 4 GiB synthetic capacity
@@ -211,6 +217,8 @@ func (f *fuseFS) Statfs(path string, stat *fuse.Statfs_t) int {
 	return 0
 }
 
+// Getattr returns file or directory attributes, using an open handle's tracked
+// size for unflushed writes and synthesizing the virtual root when needed.
 func (f *fuseFS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -247,6 +255,8 @@ func (f *fuseFS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 	return 0
 }
 
+// Readdir lists a mounted directory to the FUSE filler, including "." and
+// "..", and stops as soon as the filler returns false.
 func (f *fuseFS) Readdir(path string, fill func(name string, stat *fuse.Stat_t, ofst int64) bool, ofst int64, fh uint64) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -282,6 +292,8 @@ func (f *fuseFS) Readdir(path string, fill func(name string, stat *fuse.Stat_t, 
 	return 0
 }
 
+// Open opens an existing file with the requested access mode, applying
+// truncation for write opens and returning a FUSE file handle.
 func (f *fuseFS) Open(path string, flags int) (int, uint64) {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -311,6 +323,8 @@ func (f *fuseFS) Open(path string, flags int) (int, uint64) {
 	return 0, fh
 }
 
+// Create creates a new file with a dirty write handle and returns its FUSE
+// file handle.
 func (f *fuseFS) Create(path string, flags int, mode uint32) (int, uint64) {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -327,6 +341,8 @@ func (f *fuseFS) Create(path string, flags int, mode uint32) (int, uint64) {
 	return 0, fh
 }
 
+// Read reads file bytes at ofst into buff through the handle and returns the
+// number of bytes copied or a negative FUSE error code.
 func (f *fuseFS) Read(path string, buff []byte, ofst int64, fh uint64) int {
 	h := f.getHandle(fh)
 	if h == nil {
@@ -344,6 +360,8 @@ func (f *fuseFS) Read(path string, buff []byte, ofst int64, fh uint64) int {
 	return copy(buff, data)
 }
 
+// Write writes buff at ofst into the staged handle, growing the tracked handle
+// size and returning the number of bytes written or a negative FUSE error.
 func (f *fuseFS) Write(path string, buff []byte, ofst int64, fh uint64) int {
 	h := f.getHandle(fh)
 	if h == nil {
@@ -359,6 +377,8 @@ func (f *fuseFS) Write(path string, buff []byte, ofst int64, fh uint64) int {
 	return n
 }
 
+// Truncate resizes an open handle's staged file, or opens, truncates, flushes
+// and closes the path when called without a handle.
 func (f *fuseFS) Truncate(path string, size int64, fh uint64) int {
 	ctx, cancel := f.opCtx()
 	defer cancel()
@@ -388,6 +408,8 @@ func (f *fuseFS) Truncate(path string, size int64, fh uint64) int {
 	return 0
 }
 
+// Flush saves pending dirty writes for fh to the provider; unknown handles
+// succeed so close-time cleanup does not fail spuriously.
 func (f *fuseFS) Flush(path string, fh uint64) int {
 	h := f.getHandle(fh)
 	if h == nil {
@@ -398,10 +420,14 @@ func (f *fuseFS) Flush(path string, fh uint64) int {
 	return mapFuseErr(f.engine.Flush(ctx, h.id))
 }
 
+// Fsync flushes the handle like Flush, providing the durability barrier FUSE
+// callers expect before closing or checkpointing a file.
 func (f *fuseFS) Fsync(path string, datasync bool, fh uint64) int {
 	return f.Flush(path, fh)
 }
 
+// Release removes fh and closes its Engine handle, flushing dirty edits with a
+// bounded background timeout; close failures are logged rather than returned.
 func (f *fuseFS) Release(path string, fh uint64) int {
 	h := f.takeHandle(fh)
 	if h == nil {
@@ -415,6 +441,7 @@ func (f *fuseFS) Release(path string, fh uint64) int {
 	return 0
 }
 
+// Unlink deletes a non-directory entry, rejecting directories with EISDIR.
 func (f *fuseFS) Unlink(path string) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -429,6 +456,7 @@ func (f *fuseFS) Unlink(path string) int {
 	return mapFuseErr(f.engine.Delete(ctx, u, "fuse", f.sessionID))
 }
 
+// Rmdir removes an empty directory, rejecting non-directories with ENOTDIR.
 func (f *fuseFS) Rmdir(path string) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -443,6 +471,8 @@ func (f *fuseFS) Rmdir(path string) int {
 	return mapFuseErr(f.engine.Delete(ctx, u, "fuse", f.sessionID))
 }
 
+// Mkdir creates a directory at path with the requested mode ignored in favor
+// of the unified provider's directory model.
 func (f *fuseFS) Mkdir(path string, mode uint32) int {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -454,6 +484,7 @@ func (f *fuseFS) Mkdir(path string, mode uint32) int {
 	return mapFuseErr(f.engine.Mkdir(ctx, u, "fuse", f.sessionID))
 }
 
+// Rename moves an entry between paths within the mounted scope.
 func (f *fuseFS) Rename(oldpath string, newpath string) int {
 	oldU, err := f.engine.MountPath(f.scope, cleanFSPath(oldpath))
 	if err != nil {
@@ -468,13 +499,26 @@ func (f *fuseFS) Rename(oldpath string, newpath string) int {
 	return mapFuseErr(f.engine.Move(ctx, oldU, newU, "fuse", f.sessionID))
 }
 
+// Chmod accepts permission changes as a no-op because cloud files synthesize
+// fixed modes.
 func (f *fuseFS) Chmod(path string, mode uint32) int { return 0 }
+
+// Chown accepts ownership changes as a no-op because cloud files synthesize
+// the current process's uid/gid.
 func (f *fuseFS) Chown(path string, uid uint32, gid uint32) int {
 	return 0
 }
-func (f *fuseFS) Utimens(path string, tmsp []fuse.Timespec) int { return 0 }
-func (f *fuseFS) Access(path string, mask uint32) int           { return 0 }
 
+// Utimens accepts timestamp changes as a no-op since modification times are
+// controlled by the remote provider.
+func (f *fuseFS) Utimens(path string, tmsp []fuse.Timespec) int { return 0 }
+
+// Access grants access checks; actual authorization is enforced by the unified
+// provider when operations run.
+func (f *fuseFS) Access(path string, mask uint32) int { return 0 }
+
+// Opendir verifies that path is a directory and returns a dummy handle since
+// directory listings are fetched directly by Readdir.
 func (f *fuseFS) Opendir(path string) (int, uint64) {
 	fsPath := cleanFSPath(path)
 	u, err := f.engine.MountPath(f.scope, fsPath)
@@ -493,7 +537,12 @@ func (f *fuseFS) Opendir(path string) (int, uint64) {
 	return 0, 0
 }
 
+// Releasedir accepts directory-handle release as a no-op because Opendir keeps
+// no per-directory state.
 func (f *fuseFS) Releasedir(path string, fh uint64) int { return 0 }
+
+// Fsyncdir accepts directory sync requests as a no-op because directory
+// listings are not locally cached across calls.
 func (f *fuseFS) Fsyncdir(path string, datasync bool, fh uint64) int {
 	return 0
 }

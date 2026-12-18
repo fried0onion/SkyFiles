@@ -27,6 +27,7 @@ import {
   type MountSuggestion,
   type OpenResult,
   type PlatformInfo,
+  type PlaybackInfo,
   type PreviewArt,
   type ProviderSpec,
   type RecentEntry,
@@ -36,6 +37,8 @@ import {
   type SearchRequest,
   type Settings,
   type SkyApi,
+  type TransferRecord,
+  type TransferSummary,
   type UploadFilesRequest,
 } from './api';
 
@@ -66,6 +69,9 @@ interface GoRemoteFile {
   accountName?: string;
   provider?: string;
   extra?: Record<string, string>;
+  mediaUrl?: string;
+  transcodeUrl?: string;
+  playback?: PlaybackInfo;
 }
 
 interface GoSettings {
@@ -79,6 +85,7 @@ interface GoSettings {
   thumbnailsEnabled: boolean;
   reduceTransparency: boolean;
   mountOnlyTray: boolean;
+  videoPlayerEngine?: string;
 }
 
 interface GoRecentEntry {
@@ -347,6 +354,9 @@ function fromGo(g: GoRemoteFile, account: GoAccount): RemoteFile {
     pinned: pinned.has(unified),
     lock: lockFor(unified),
     preview: { art: artFor(kind, g.name) },
+    mediaUrl: g.mediaUrl || undefined,
+    transcodeUrl: g.transcodeUrl || undefined,
+    playback: g.playback ?? undefined,
   };
 }
 
@@ -366,10 +376,39 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function fileToBase64(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  return bytesToBase64(new Uint8Array(buf));
+/**
+ * Computes a lowercase hex SHA-256 for a chunk when WebCrypto is available.
+ * Returns an empty string when the host webview has no SubtleCrypto (some
+ * custom-scheme origins); the daemon still computes and verifies the full
+ * staged-file SHA-256 in UploadSessionFinish.
+ */
+async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return '';
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const digest = await subtle.digest('SHA-256', copy);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return '';
+  }
 }
+
+interface GoUploadSession {
+  id: string;
+  accountId: string;
+  remotePath: string;
+  localPath: string;
+  size: number;
+  received: number;
+  overwrite: boolean;
+  sha256?: string;
+  state: string;
+}
+
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 
 const TEXT_PREVIEW_BYTES = 12 * 1024;
 const THUMB_MEDIA_KINDS = new Set(['image', 'video']);
@@ -383,8 +422,8 @@ async function enrichOne(file: RemoteFile): Promise<RemoteFile> {
     file.kind === 'code' ||
     ['txt', 'md', 'json', 'yaml', 'yml', 'toml', 'csv', 'log', 'ini', 'cfg', 'xml', 'html', 'css', 'js', 'ts', 'py', 'go', 'rs', 'sh', 'sql'].includes(ext);
   const out: RemoteFile = { ...file, preview: { ...(file.preview ?? { art: 'none' }) } };
-  try {
-    if (isText && file.size <= 2 * MB) {
+  if (isText && file.size <= 2 * MB) {
+    try {
       const res = await rpc<{ data: string; length: number }>('files.read', {
         path: unified,
         offset: 0,
@@ -393,12 +432,34 @@ async function enrichOne(file: RemoteFile): Promise<RemoteFile> {
       });
       const text = new TextDecoder('utf-8', { fatal: false }).decode(base64ToBytes(res.data));
       out.preview = { ...out.preview, art: file.kind === 'code' ? 'code' : 'text', text };
-    } else if (THUMB_MEDIA_KINDS.has(file.kind ?? '')) {
+    } catch {
+      /* text previews are best effort — the UI falls back to generated art */
+    }
+  }
+  if (THUMB_MEDIA_KINDS.has(file.kind ?? '')) {
+    try {
       const thumb = await rpc<{ data: string; mimeType: string }>('files.thumbnail', { path: unified });
       out.thumbnailUrl = `data:${thumb.mimeType || 'image/webp'};base64,${thumb.data}`;
+    } catch {
+      /* thumbnails are best effort — the UI falls back to generated art */
     }
-  } catch {
-    /* thumbnails/previews are best effort — the UI falls back to generated art */
+  }
+  if (file.kind === 'video') {
+    // Obtain ephemeral, per-file in-app playback URLs and codec/container
+    // compatibility metadata from the daemon (never external player URLs).
+    try {
+      const media = await rpc<{
+        mediaUrl?: string;
+        transcodeUrl?: string;
+        playback?: PlaybackInfo;
+        engine?: string;
+      }>('media.info', { path: unified, sessionId, surface: 'ui' });
+      if (media.mediaUrl) out.mediaUrl = media.mediaUrl;
+      if (media.transcodeUrl) out.transcodeUrl = media.transcodeUrl;
+      if (media.playback) out.playback = media.playback;
+    } catch {
+      /* Player modal will offer its in-app error/retry state if no stream is available. */
+    }
   }
   return out;
 }
@@ -433,6 +494,10 @@ function toFrontendMount(g: GoMountRecord): MountRecord {
 }
 
 function toGoSettings(s: GoSettings): Settings {
+  const engine =
+    s.videoPlayerEngine === 'mpv' || s.videoPlayerEngine === 'transcode'
+      ? s.videoPlayerEngine
+      : 'auto';
   return {
     theme: (s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system') as Settings['theme'],
     reduceTransparency: Boolean(s.reduceTransparency),
@@ -444,6 +509,7 @@ function toGoSettings(s: GoSettings): Settings {
     mountBasePath: s.mountBase,
     startAtLogin: Boolean(s.autoStart),
     mountOnlyTray: Boolean(s.mountOnlyTray),
+    videoPlayerEngine: engine,
   };
 }
 
@@ -459,6 +525,7 @@ function fromFrontendSettings(s: Settings): GoSettings {
     thumbnailsEnabled: Boolean(s.thumbnailsEnabled),
     reduceTransparency: Boolean(s.reduceTransparency),
     mountOnlyTray: Boolean(s.mountOnlyTray),
+    videoPlayerEngine: s.videoPlayerEngine,
   };
 }
 
@@ -704,6 +771,10 @@ export function createWailsApi(): SkyApi {
         return `${stem}-${Date.now()}${ext}`;
       };
       const created: RemoteFile[] = [];
+      // Match pending chunked upload sessions so an interrupted upload resumes
+      // from the last daemon-verified byte offset instead of restarting.
+      const pendingSessions =
+        (await rpc<GoUploadSession[] | null>('uploads.list').catch(() => [] as GoUploadSession[])) ?? [];
       for (let i = 0; i < req.files.length; i += 1) {
         const meta = req.files[i];
         const fileObj = meta.rawFile;
@@ -712,15 +783,78 @@ export function createWailsApi(): SkyApi {
         }
         const name = taken(meta.name);
         existing.add(name.toLowerCase());
-        const target = stuck(acc, joinPath(parent, name));
-        const data = await fileToBase64(fileObj);
-        const g = await rpc<GoRemoteFile>('files.upload', {
-          path: target,
-          data,
-          overwrite: false,
-          sessionId,
-        });
-        created.push(fromGo(g, acc));
+        const remotePath = joinPath(parent, name);
+        const target = stuck(acc, remotePath);
+        let sess = pendingSessions.find(
+          (p) =>
+            p.accountId === acc.id &&
+            p.remotePath === remotePath &&
+            p.size === fileObj.size &&
+            p.overwrite === false &&
+            p.state === 'staging',
+        );
+        if (!sess) {
+          sess = await rpc<GoUploadSession>('uploads.create', {
+            path: target,
+            size: fileObj.size,
+            overwrite: false,
+            sha256: '',
+            surface: 'ui',
+            sessionId,
+            owner: 'SkyFiles UI',
+          });
+        }
+        let offset = Math.max(0, Math.min(sess.received ?? 0, fileObj.size));
+        let resyncs = 0;
+        while (offset < fileObj.size) {
+          const end = Math.min(offset + UPLOAD_CHUNK_BYTES, fileObj.size);
+          const bytes = new Uint8Array(await fileObj.slice(offset, end).arrayBuffer());
+          const data = bytesToBase64(bytes);
+          const chunkSha = await sha256HexBytes(bytes);
+          let acked = false;
+          let lastErr: unknown = null;
+          for (let attempt = 0; attempt < 4 && !acked; attempt += 1) {
+            try {
+              const next = await rpc<GoUploadSession>('uploads.append', {
+                id: sess.id,
+                offset,
+                data,
+                sha256: chunkSha,
+              });
+              offset = next.received ?? end;
+              acked = true;
+            } catch (err) {
+              lastErr = err;
+              if (err instanceof ApiError && (err.code === 'conflict' || err.code === 'validation') && resyncs < 3) {
+                // Offset mismatch: re-read the session and continue from the
+                // daemon's authoritative received offset.
+                resyncs += 1;
+                const list =
+                  (await rpc<GoUploadSession[] | null>('uploads.list').catch(() => [] as GoUploadSession[])) ?? [];
+                const current = list.find((s) => s.id === sess.id);
+                if (current) {
+                  offset = Math.max(0, Math.min(current.received, fileObj.size));
+                  acked = true;
+                  break;
+                }
+              }
+              await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** attempt));
+            }
+          }
+          if (!acked) {
+            throw lastErr instanceof Error
+              ? lastErr
+              : new ApiError('internal', `Upload of “${meta.name}” was interrupted; run it again to resume.`);
+          }
+        }
+        const fin = await rpc<{
+          file: GoRemoteFile;
+          verified: boolean;
+          sha256?: string;
+          verification?: string;
+          resumed?: boolean;
+        }>('uploads.finish', { id: sess.id, surface: 'ui', sessionId, owner: 'SkyFiles UI' });
+        created.push(fromGo(fin.file, acc));
       }
       return enrichAll(created);
     },
@@ -842,6 +976,33 @@ export function createWailsApi(): SkyApi {
 
     async removeMount(req: { id: string }): Promise<void> {
       await rpc('mounts.unmount', { id: req.id });
+    },
+
+    async listTransfers(limit?: number): Promise<TransferRecord[]> {
+      const rows = await rpc<TransferRecord[] | null>('transfers.list', { limit: limit ?? 0 });
+      return rows ?? [];
+    },
+
+    async getTransferSummary(): Promise<TransferSummary> {
+      const summary = await rpc<TransferSummary | null>('transfers.summary', {});
+      return (
+        summary ?? {
+          activeCount: 0,
+          activeUploads: 0,
+          activeDownloads: 0,
+          uploadBytesPerSecond: 0,
+          downloadBytesPerSecond: 0,
+          totalBytesPerSecond: 0,
+          pendingBytes: 0,
+          historyCount: 0,
+          completedCount: 0,
+          failedCount: 0,
+        }
+      );
+    },
+
+    async clearTransferHistory(): Promise<void> {
+      await rpc('transfers.clearHistory', {});
     },
 
     async removeLocalData(): Promise<void> {

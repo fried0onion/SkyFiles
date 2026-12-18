@@ -22,23 +22,39 @@ import (
 
 // Config describes one OAuth provider application.
 type Config struct {
-	AuthURL      string
-	TokenURL     string
+	// AuthURL and TokenURL are the provider's authorization and token endpoints.
+	AuthURL  string
+	TokenURL string
+	// ClientID and ClientSecret identify the registered OAuth application;
+	// ClientSecret may be empty for public PKCE clients.
 	ClientID     string
 	ClientSecret string
-	Scopes       []string
-	ExtraAuth    map[string]string
-	ListenAddr   string // default "127.0.0.1:0"
-	Timeout      time.Duration
+	// Scopes are joined with spaces for the authorization request, and
+	// ExtraAuth adds provider-specific authorization query parameters such as
+	// offline access or consent prompts.
+	Scopes    []string
+	ExtraAuth map[string]string
+	// ListenAddr is the loopback callback bind address; empty defaults to
+	// "127.0.0.1:0" (an OS-assigned port on localhost).
+	ListenAddr string
+	// Timeout bounds the browser callback wait in Flow.Wait; <=0 defaults to
+	// 5 minutes.
+	Timeout time.Duration
 }
 
 // Token is an OAuth token response persisted (encrypted) by the credential store.
 type Token struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	TokenType    string    `json:"token_type,omitempty"`
-	Scope        string    `json:"scope,omitempty"`
-	Expiry       time.Time `json:"expiry,omitempty"`
+	// AccessToken is the bearer token sent to provider APIs.
+	AccessToken string `json:"access_token"`
+	// RefreshToken is optional persistent state used to mint new access tokens;
+	// providers may rotate it on refresh.
+	RefreshToken string `json:"refresh_token,omitempty"`
+	// TokenType is the provider's access token type (usually "Bearer").
+	TokenType string `json:"token_type,omitempty"`
+	// Scope records the granted scopes when the token endpoint returns them.
+	Scope string `json:"scope,omitempty"`
+	// Expiry is the UTC time when AccessToken expires; zero means unknown.
+	Expiry time.Time `json:"expiry,omitempty"`
 }
 
 // Expired reports whether the access token is expired (with a 60s safety margin).
@@ -181,7 +197,9 @@ func Refresh(ctx context.Context, hc *http.Client, cfg Config, refreshToken stri
 
 // LoopbackResult is returned by AuthorizeLoopback.
 type LoopbackResult struct {
-	Token       *Token
+	// Token is the exchanged access/refresh token pair.
+	Token *Token
+	// RedirectURI is the exact loopback redirect URI registered for the flow.
 	RedirectURI string
 }
 
@@ -192,6 +210,8 @@ type callbackResult struct {
 
 // Flow is a started loopback OAuth flow. Call Wait to finish, or Close to cancel.
 type Flow struct {
+	// AuthURL is the authorization URL to open in the user's browser, and
+	// RedirectURI is the loopback callback URL bound by this flow.
 	AuthURL     string
 	RedirectURI string
 	cfg         Config

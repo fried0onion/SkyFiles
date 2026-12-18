@@ -22,7 +22,9 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/ops"
 )
 
-// Manager owns all active mounts created by this daemon process.
+// Manager owns all active mounts created by this daemon process. It is safe
+// for concurrent use, lazily reconciles mounts whose serving goroutine has
+// exited, and rejects new mounts after Shutdown begins.
 type Manager struct {
 	engine *ops.Engine
 
@@ -99,7 +101,9 @@ func (m *Manager) reconcileLocked() {
 
 // Mount creates a new mount for scope using mode ("auto", "fuse" or "webdav").
 // For FUSE, target is the mountpoint (empty derives one under the configured
-// mount base). WebDAV ignores target and always listens on 127.0.0.1:0.
+// mount base). WebDAV ignores target and always listens on 127.0.0.1:0 with a
+// random Basic-auth token. Auto mode prefers FUSE when compiled in and falls
+// back to WebDAV if mounting is unavailable in this environment.
 func (m *Manager) Mount(ctx context.Context, scope, mode, target string) (model.MountRecord, error) {
 	if m.engine == nil {
 		return model.MountRecord{}, errors.New("mount manager has no engine")
@@ -303,7 +307,9 @@ func canonicalLocation(s string) string {
 	return s
 }
 
-// Unmount stops the mount identified by id or location.
+// Unmount stops the mount identified by id or location. It waits for the
+// mount's closer to finish gracefully or for ctx to expire; cancellation and
+// cleanup callbacks always run so a timed-out caller does not leak resources.
 func (m *Manager) Unmount(ctx context.Context, idOrLocation string) error {
 	key := strings.TrimSpace(idOrLocation)
 	if key == "" {
@@ -362,7 +368,9 @@ func (m *Manager) stopMount(id string) error {
 	return m.stopActive(ctx, am)
 }
 
-// Shutdown unmounts every active mount and prevents new mounts.
+// Shutdown unmounts every active mount and prevents new mounts. Each mount is
+// stopped through the same graceful-then-force cleanup path as Unmount and all
+// errors are joined.
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	m.closed = true
@@ -449,7 +457,7 @@ func prepareFuseTarget(engine *ops.Engine, scopeName, target string) (string, st
 		if home, err := os.UserHomeDir(); err == nil {
 			base = filepath.Join(home, "SkyFiles")
 		} else {
-			base = filepath.Join(os.TempDir(), "SkyFiles")
+			base = filepath.Join(engine.Store().Layout().Root, "mounts")
 		}
 	}
 	base = expandHome(base)

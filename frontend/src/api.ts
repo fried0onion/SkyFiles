@@ -146,6 +146,67 @@ export interface RemoteFile {
   preview?: PreviewSpec;
   /** Local 720p thumbnail URL (data: or daemon URL). Undefined while pending. */
   thumbnailUrl?: string;
+  /** Media analysis hints for in-app playback (populated by the backend). */
+  playback?: PlaybackInfo;
+  /** Direct in-app HTTP stream URL for compatible media. */
+  mediaUrl?: string;
+  /** In-app ffmpeg transcode stream URL; append ?start=<sec> (or &start=) to seek. */
+  transcodeUrl?: string;
+}
+
+/** Media inspection result used to choose an in-app playback engine. */
+export interface PlaybackInfo {
+  path: string;
+  container?: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  bitrate?: number;
+  subtitleStreams?: number;
+  audioStreams?: number;
+  webViewCompatible: boolean;
+  recommendedEngine: 'webview' | 'transcode' | 'mpv' | string;
+  reason?: string;
+}
+
+/** One active or historical upload/download transfer. */
+export interface TransferRecord {
+  id: string;
+  kind: 'upload' | 'download';
+  accountId?: string;
+  accountName?: string;
+  remotePath?: string;
+  name: string;
+  localPath?: string;
+  totalBytes: number;
+  transferredBytes: number;
+  bytesPerSecond: number;
+  protocol?: string;
+  status: 'queued' | 'running' | 'verifying' | 'paused' | 'completed' | 'failed' | 'canceled';
+  error?: string;
+  resumed?: boolean;
+  verified?: boolean;
+  sha256?: string;
+  verification?: string;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+/** Aggregate snapshot of active transfer activity and history counts. */
+export interface TransferSummary {
+  activeCount: number;
+  activeUploads: number;
+  activeDownloads: number;
+  uploadBytesPerSecond: number;
+  downloadBytesPerSecond: number;
+  totalBytesPerSecond: number;
+  pendingBytes: number;
+  historyCount: number;
+  completedCount: number;
+  failedCount: number;
 }
 
 export interface Quota {
@@ -226,6 +287,8 @@ export interface Settings {
   startAtLogin: boolean;
   /** Keep SkyFiles Engine and mounts running in the tray when the window closes. */
   mountOnlyTray: boolean;
+  /** In-app video player engine: auto = OS/WebView + in-app fallback. */
+  videoPlayerEngine: 'auto' | 'mpv' | 'transcode';
 }
 
 /* ------------------------------------------------------------------ */
@@ -381,6 +444,11 @@ export interface SkyApi {
   suggestMountLocation(req: CreateMountRequest): Promise<MountSuggestion>;
   createMount(req: CreateMountRequest): Promise<MountRecord>;
   removeMount(req: { id: string }): Promise<void>;
+
+  /* Transfers */
+  listTransfers(limit?: number): Promise<TransferRecord[]>;
+  getTransferSummary(): Promise<TransferSummary>;
+  clearTransferHistory(): Promise<void>;
 
   /* Data lifecycle */
   removeLocalData(): Promise<void>;

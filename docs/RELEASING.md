@@ -6,6 +6,22 @@ official release is produced by GitHub Actions from a `v*` tag, attached to a
 **draft** GitHub Release for maintainer review, and published manually only
 after signing, notarization, checksums, and smoke tests pass.
 
+Related documents: [documentation index](README.md),
+[development](development.md), [testing](testing.md),
+[architecture](architecture.md), [features](features.md),
+[security](security.md), [changelog](changelog.md),
+[UNINSTALL](UNINSTALL.md).
+
+> **Current status:** the tag-driven release workflow is implemented and
+> documented below, but it has **not yet been executed on GitHub runners** in
+> this repository. Signing/notarization steps are conditional on
+> maintainer-provided secrets and are unverified in CI. Release packages do not
+> currently bundle ffmpeg/ffprobe or MPV (development builds require
+> ffmpeg/ffprobe on `PATH`/override; see
+> [media-playback.md](media-playback.md) and [roadmap.md](roadmap.md)). The
+> workflow publishes `latest.json` metadata, but SkyFiles has no in-app
+> auto-updater yet.
+
 ## Versioning and release checklist
 
 - SkyFiles uses SemVer (`MAJOR.MINOR.PATCH`, optional pre-release suffix). The

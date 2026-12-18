@@ -23,7 +23,9 @@ import (
 )
 
 // Service is bound to Wails as a service. Every exported method becomes a
-// frontend binding; Call is the single dispatch entry point.
+// frontend binding; Call is the single dispatch entry point. It owns an
+// ephemeral UI session ID, lazily connects to (or starts) the local daemon,
+// and can be configured with a Quit callback by the host application.
 type Service struct {
 	layout    paths.Layout
 	sessionID string
@@ -36,7 +38,8 @@ type Service struct {
 	Quit func()
 }
 
-// New creates the app service for the given data root layout.
+// New creates the app service for the given data root layout with a fresh
+// random UI session ID used to identify leases and media requests.
 func New(layout paths.Layout) *Service {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
@@ -136,7 +139,8 @@ func (s *Service) ensureClient() (*daemon.Client, error) {
 	return client, nil
 }
 
-// PlatformInfo describes the OS and visual material for the frontend.
+// PlatformInfo describes the OS and visual material for the frontend, mapping
+// the build OS to its skin and backdrop material.
 func PlatformInfo() model.PlatformInfo {
 	switch runtime.GOOS {
 	case "darwin":
@@ -162,6 +166,12 @@ func (s *Service) appInfo() map[string]any {
 // object of arguments, and always returns a JSON envelope:
 //
 //	{"ok":true,"result":...} or {"ok":false,"error":{"code":"...","message":"..."}}
+//
+// App lifecycle and uninstall methods (app.*, uninstall.*) are handled
+// in-process; bootstrap and all other methods are forwarded to the local
+// daemon through a lazily started client, attaching the UI platform and
+// session ID where appropriate. Invalid JSON returns an invalid_request
+// envelope rather than an error.
 func (s *Service) Call(method string, argsJSON string) string {
 	args := bytes.TrimSpace([]byte(argsJSON))
 	if len(args) == 0 {

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ArrowUpDown,
   Blend,
   Check,
   Clock3,
@@ -47,10 +48,14 @@ export function Sidebar() {
     skin,
     themeMode,
     transparencyOn,
+    inspectorOpen,
+    inspectorTab,
+    transferSummary,
     navigate,
     goToAccount,
     openModal,
     mountAll,
+    openTransfersPanel,
     previewSkin,
     setTheme,
     toggleTransparency,
@@ -107,6 +112,29 @@ export function Sidebar() {
               </button>
             );
           })}
+          <button
+            type="button"
+            className={cx(
+              'nav-item',
+              'nav-item--transfers',
+              inspectorOpen && inspectorTab === 'transfers' && 'is-panel-open',
+            )}
+            aria-pressed={inspectorOpen && inspectorTab === 'transfers'}
+            title={
+              transferSummary && transferSummary.activeCount > 0
+                ? `Open Transfers panel · ${transferSummary.activeCount} active, ${transferSummary.historyCount} in history`
+                : 'Open Transfers panel'
+            }
+            onClick={openTransfersPanel}
+          >
+            <ArrowUpDown size={16.5} strokeWidth={1.9} className="nav-icon" />
+            <span className="nav-label">Transfers</span>
+            {transferSummary && transferSummary.activeCount > 0 ? (
+              <span className="nav-count nav-count--live" title={`${transferSummary.activeCount} active`}>
+                {transferSummary.activeCount}
+              </span>
+            ) : null}
+          </button>
         </nav>
 
         <div className="section-head">

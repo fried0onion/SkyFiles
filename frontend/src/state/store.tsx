@@ -36,6 +36,8 @@ import {
   type SortKey,
   type ThemeMode,
   type ToastTone,
+  type TransferRecord,
+  type TransferSummary,
   type UploadFileMeta,
   type ViewMode,
   type ViewName,
@@ -83,7 +85,7 @@ export interface ContextMenuState {
   file: RemoteFile;
 }
 
-export type InspectorTab = 'details' | 'activity';
+export type InspectorTab = 'details' | 'activity' | 'transfers';
 export type SortDir = 'asc' | 'desc';
 
 const VIEWS: ViewName[] = ['files', 'favorites', 'recent', 'mounts', 'settings'];
@@ -145,6 +147,8 @@ export interface AppContextValue {
   stats: CacheStats | null;
   favorites: RemoteFile[];
   recent: RecentItem[];
+  transfers: TransferRecord[];
+  transferSummary: TransferSummary | null;
 
   /* navigation */
   loc: NavLocation;
@@ -214,6 +218,7 @@ export interface AppContextValue {
   toggleInspector(): void;
   setInspectorOpen(open: boolean): void;
   setInspectorTab(tab: InspectorTab): void;
+  openTransfersPanel(): void;
   dismissToast(id: number): void;
   pushToast(tone: ToastTone, title: string, detail?: string): void;
   toastError(err: unknown, title?: string): void;
@@ -246,6 +251,7 @@ export interface AppContextValue {
   mountAll(): Promise<void>;
   unmountMount(id: string): Promise<void>;
   clearRecent(): Promise<void>;
+  clearTransferHistory(): Promise<void>;
   clearCache(kind: 'thumbnails' | 'content' | 'all'): Promise<void>;
   removeLocalData(): Promise<void>;
 }
@@ -294,6 +300,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [favorites, setFavorites] = useState<RemoteFile[]>([]);
   const [recent, setRecent] = useState<RecentItem[]>([]);
+  const [transfers, setTransfers] = useState<TransferRecord[]>([]);
+  const [transferSummary, setTransferSummary] = useState<TransferSummary | null>(null);
 
   /* ---------------- navigation state ---------------- */
   const [nav, setNav] = useState<{ stack: NavLocation[]; index: number }>({
@@ -708,6 +716,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
   const toggleInspector = (): void => setInspectorOpen((v) => !v);
   const setInspectorOpenSafe = (open: boolean): void => setInspectorOpen(open);
+  const openTransfersPanel = (): void => {
+    setInspectorOpen(true);
+    setInspectorTab('transfers');
+  };
 
   /* ---------------------------------------------------------------- */
   /* File actions                                                     */
@@ -719,12 +731,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
     const key = fileKey(file);
+    const isVideo = file.preview?.art === 'video';
     setSelectedKeys([key]);
     setInspectorOpen(true);
     setInspectorTab('details');
     setContextMenu(null);
+    if (isVideo) setModal({ type: 'lightbox', file });
     void api
-      .recordRecent({ accountId: file.accountId, path: file.path, action: 'previewed' })
+      .recordRecent({ accountId: file.accountId, path: file.path, action: isVideo ? 'opened' : 'previewed' })
       .then(() => api.listRecent())
       .then(setRecent)
       .catch(() => undefined);
@@ -1070,6 +1084,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const clearTransferHistory = async (): Promise<void> => {
+    try {
+      await api.clearTransferHistory();
+      const [list, summary] = await Promise.all([api.listTransfers(80), api.getTransferSummary()]);
+      setTransfers(list);
+      setTransferSummary(summary);
+      pushToast('success', 'Transfer history cleared', 'Active transfers are still running.');
+    } catch (err) {
+      toastError(err, 'Couldn’t clear transfer history');
+    }
+  };
+
   const clearCache = async (kind: 'thumbnails' | 'content' | 'all'): Promise<void> => {
     const before = stats?.totalBytes ?? 0;
     try {
@@ -1151,6 +1177,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSearchActive(false);
       setSearchResults([]);
       setSearching(false);
+      setTransfers([]);
+      setTransferSummary(null);
       setInspectorOpen(false);
       setInspectorTab('details');
       setFiles([]);
@@ -1258,11 +1286,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         locRef.current = initial;
         setNav({ stack: [initial], index: 0 });
         applyListing(listing);
-        if (params.get('inspector') === '0') setInspectorOpen(false);
-        if (params.get('inspector') === '1') setInspectorOpen(true);
+        const inspectorParam = params.get('inspector');
+        if (inspectorParam === '0') setInspectorOpen(false);
+        if (inspectorParam === '1' || inspectorParam === 'transfers') setInspectorOpen(true);
+        if (inspectorParam === 'transfers' || params.get('tab') === 'transfers') {
+          setInspectorOpen(true);
+          setInspectorTab('transfers');
+        }
         if (selectKey) {
           setSelectedKeys([selectKey]);
-          if (params.get('inspector') !== '0') setInspectorOpen(true);
+          if (inspectorParam !== '0') setInspectorOpen(true);
         }
         setLoading(false);
         if (String(initial.view) !== 'settings') {
@@ -1295,6 +1328,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /* ---------------------------------------------------------------- */
+  /* Live transfer polling (1s, silent, skips no-op updates)          */
+  /* ---------------------------------------------------------------- */
+
+  useEffect(() => {
+    if (!booted) return;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async (): Promise<void> => {
+      if (cancelled) return;
+      try {
+        const [list, summary] = await Promise.all([api.listTransfers(80), api.getTransferSummary()]);
+        if (cancelled) return;
+        const listJson = JSON.stringify(list);
+        setTransfers((prev) => (JSON.stringify(prev) === listJson ? prev : list));
+        setTransferSummary((prev) => (JSON.stringify(prev) === JSON.stringify(summary) ? prev : summary));
+      } catch {
+        /* keep the last snapshot; the next tick retries */
+      }
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 1000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [booted]);
+
+  /* ---------------------------------------------------------------- */
   /* Context value                                                    */
   /* ---------------------------------------------------------------- */
 
@@ -1313,6 +1374,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     stats,
     favorites,
     recent,
+    transfers,
+    transferSummary,
     loc,
     canBack: nav.index > 0 || searchActive,
     canForward: nav.index < nav.stack.length - 1 && !searchActive,
@@ -1364,6 +1427,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     toggleInspector,
     setInspectorOpen: setInspectorOpenSafe,
     setInspectorTab,
+    openTransfersPanel,
     dismissToast,
     pushToast,
     toastError,
@@ -1390,6 +1454,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mountAll,
     unmountMount,
     clearRecent,
+    clearTransferHistory,
     clearCache,
     removeLocalData,
   };

@@ -53,6 +53,10 @@ func (t *tokenSource) Invalidate() {
 	t.mu.Unlock()
 }
 
+// Token returns a cached access token, refreshing it from the stored refresh
+// token when empty or within 60 seconds of expiry. Refresh grants are
+// serialized by the source mutex and rotated refresh tokens are retained in
+// memory for later refreshes.
 func (t *tokenSource) Token(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
