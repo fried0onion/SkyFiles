@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
@@ -204,6 +205,7 @@ func (p *LocalProvider) ReadRange(ctx context.Context, remote string, offset, le
 // directory to exist, and maps OS errors to model sentinels.
 func (p *LocalProvider) Upload(ctx context.Context, remote string, r io.Reader, size int64, overwrite bool) error {
 	remote = model.NormalizePath(remote)
+	debuglog.Logf("provider", "local upload start remote=%s size=%d overwrite=%t", remote, size, overwrite)
 	if remote == "/" {
 		return model.ErrInvalidPath
 	}
@@ -245,6 +247,7 @@ func (p *LocalProvider) Upload(ctx context.Context, remote string, r io.Reader, 
 		return err
 	}
 	_ = os.Chmod(tmpName, 0o644)
+	debuglog.Logf("provider", "local upload staged remote=%s size=%d", remote, size)
 	if err := os.Rename(tmpName, full); err != nil {
 		if overwrite {
 			_ = os.Remove(full)

@@ -1,0 +1,1026 @@
+name: Dev Builds
+
+# Ready-to-run, unsigned development artifacts (normal + skydebug variants)
+# for machines without Go/Node/Wails toolchains. Each run uploads workflow
+# artifacts and, after all three platform builds succeed, refreshes the rolling
+# "dev-latest" GitHub prerelease with the same archives for direct download.
+# No signing credentials are used. See docs/ci-builds.md.
+#
+# Native-mount scope of these dev artifacts:
+# - Linux: skyfuse,fuse3 (FUSE3 mounts work where fusermount3 exists).
+# - Windows: no skyfuse (avoids the WinFsp SDK requirement on the runner);
+#   mounts use the WebDAV fallback. A WinFsp build is roadmap/manual.
+# - macOS: no skyfuse (avoids macFUSE headers on the runner); mounts use
+#   the WebDAV fallback. A macFUSE build is roadmap/manual.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev-01, main]
+  # No pull_request trigger: these are heavy multi-platform GUI builds.
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# The publish job requests contents: write to refresh the dev-latest prerelease.
+# If the repository disables workflow write permissions, that job fails while the
+# three build jobs still upload downloadable workflow artifacts.
+
+env:
+  GO_VERSION: "1.27.x"
+  NODE_VERSION: "26"
+  WAILS_VERSION: "v3.1.0"
+
+jobs:
+  linux:
+    name: Linux (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          if [ -z "$VERSION" ]; then
+            echo "Could not parse version from build/config.yml" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid version: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SkyFiles dev build version: $VERSION (runner arch: $(uname -m))"
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libx11-dev \
+            libgtk-4-dev libwebkitgtk-6.0-dev \
+            libfuse3-dev fuse3 libayatana-appindicator3-dev
+
+      - name: Install Wails CLI and Go Task
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          go install github.com/go-task/task/v3/cmd/task@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        shell: bash
+        run: npm ci
+
+      # ffmpeg/ffprobe are optional (thumbnails/media probe only; the UI
+      # works without them). Best effort: static download first, then a
+      # runner system copy (flagged .from-system so packaging can note that
+      # it is distro-linked). This step never fails the job.
+      - name: Fetch static ffmpeg/ffprobe (best effort)
+        id: ffmpeg
+        shell: bash
+        run: |
+          set -uo pipefail
+          FF_DIR="$RUNNER_TEMP/ffmpeg-static"
+          rm -rf "$FF_DIR" "$RUNNER_TEMP/ffmpeg-extract"
+          mkdir -p "$FF_DIR" "$RUNNER_TEMP/ffmpeg-extract"
+          STATIC_OK=0
+          if curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ffmpeg-static.tar.xz" \
+              "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"; then
+            if tar -xJf "$RUNNER_TEMP/ffmpeg-static.tar.xz" -C "$RUNNER_TEMP/ffmpeg-extract" 2>/dev/null; then
+              for tool in ffmpeg ffprobe; do
+                SRC=$(find "$RUNNER_TEMP/ffmpeg-extract" -maxdepth 3 -name "$tool" -type f | head -n 1 || true)
+                if [ -n "$SRC" ]; then
+                  cp "$SRC" "$FF_DIR/$tool" || true
+                  chmod +x "$FF_DIR/$tool" || true
+                fi
+              done
+              if [ -x "$FF_DIR/ffmpeg" ] && "$FF_DIR/ffmpeg" -version >/dev/null 2>&1; then
+                STATIC_OK=1
+              fi
+            fi
+          fi
+          if [ "$STATIC_OK" != "1" ]; then
+            echo "::warning::Static ffmpeg download failed or unusable; trying runner system ffmpeg (best effort)"
+            rm -f "$FF_DIR/ffmpeg" "$FF_DIR/ffprobe"
+            if ! command -v ffmpeg >/dev/null 2>&1; then
+              sudo apt-get update -qq >/dev/null 2>&1 || true
+              sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null 2>&1 || true
+            fi
+            for tool in ffmpeg ffprobe; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                cp -L "$(command -v "$tool")" "$FF_DIR/$tool" && chmod +x "$FF_DIR/$tool" || true
+              fi
+            done
+            if [ -x "$FF_DIR/ffmpeg" ] && "$FF_DIR/ffmpeg" -version >/dev/null 2>&1; then
+              touch "$FF_DIR/.from-system"
+            else
+              rm -f "$FF_DIR/ffmpeg" "$FF_DIR/ffprobe"
+            fi
+          fi
+          if [ -x "$FF_DIR/ffmpeg" ]; then
+            echo "ffmpeg ready in $FF_DIR:"
+            ls -lh "$FF_DIR"
+            echo "bundled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ffmpeg not bundled (optional; UI works without it)"
+            echo "bundled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build normal app and daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_TAGS="skyfuse,fuse3" wails3 build
+          ls -lh bin/
+          if [ ! -x bin/skyfiles ]; then
+            echo "bin/skyfiles missing after wails3 build" >&2
+            find bin -maxdepth 3 -print || true
+            exit 1
+          fi
+          go build -tags "skyfuse,fuse3" -trimpath -o bin/skyfilesd ./cmd/skyfilesd
+          test -x bin/skyfilesd
+          echo "App build info (tags check):"
+          go version -m bin/skyfiles | grep -E -- '-tags=' || true
+
+      - name: Package normal Linux tarball
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          FF_DIR="$RUNNER_TEMP/ffmpeg-static"
+          STAGE="$RUNNER_TEMP/pkg-linux-normal"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" dist
+          cp bin/skyfiles bin/skyfilesd LICENSE README.md "$STAGE/"
+          BUNDLED=""
+          for tool in ffmpeg ffprobe; do
+            if [ -x "$FF_DIR/$tool" ]; then
+              cp "$FF_DIR/$tool" "$STAGE/$tool"
+              chmod +x "$STAGE/$tool"
+              BUNDLED="$BUNDLED $tool"
+            fi
+          done
+          if [ -e "$FF_DIR/.from-system" ]; then
+            cat > "$STAGE/FFMPEG_DYNAMIC.txt" <<'EOF'
+          ffmpeg/ffprobe in this archive are a copy of the CI runner system
+          binaries (Ubuntu 24.04), not a fully static build. They need the
+          matching Ubuntu 24.04 system libraries at runtime. If thumbnails
+          or media probing do not work, install your own ffmpeg and either
+          put it on PATH next to this archive or set SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE. The SkyFiles UI works without ffmpeg; only
+          thumbnail generation and media probing need it.
+          EOF
+          fi
+          if [ -z "$BUNDLED" ]; then
+            cat > "$STAGE/FFMPEG_NOT_BUNDLED.txt" <<'EOF'
+          ffmpeg/ffprobe could not be bundled into this dev build (the
+          download failed on the CI runner). SkyFiles runs without them;
+          only thumbnail generation and media probing are disabled. To
+          enable them, install your own ffmpeg/ffprobe and either put
+          them next to skyfiles/skyfilesd, on PATH, or set the
+          SKYFILES_FFMPEG / SKYFILES_FFPROBE environment variables.
+          EOF
+          fi
+          cat > "$STAGE/RUN.txt" <<'EOF'
+          SkyFiles (Linux dev build, unsigned, no installer)
+
+          1. Extract this archive anywhere (keep all files together).
+          2. Run ./skyfiles
+             The app auto-starts the skyfilesd daemon found next to it.
+             Do not move skyfiles away from skyfilesd.
+          3. Requirements on this machine: GTK 4 and WebKitGTK 6.0
+             runtime libraries (Ubuntu 24.04 / Debian 13 or newer), and
+             fuse3 + fusermount3 for native FUSE mounts. Without FUSE,
+             mounts use the built-in WebDAV fallback.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          EOF
+          tar -czf "dist/SkyFiles-${VERSION}-linux-amd64.tar.gz" -C "$STAGE" .
+          ls -lh dist
+          echo "Bundled tools: ${BUNDLED:-none}"
+
+      - name: Build debug app and daemon (skydebug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_TAGS="skyfuse,fuse3,skydebug" wails3 build
+          ls -lh bin/
+          if [ ! -x bin/skyfiles ]; then
+            echo "bin/skyfiles missing after wails3 build (debug)" >&2
+            find bin -maxdepth 3 -print || true
+            exit 1
+          fi
+          go build -tags "skyfuse,fuse3,skydebug" -trimpath -o bin/skyfilesd ./cmd/skyfilesd
+          test -x bin/skyfilesd
+          echo "Debug app build info (tags check):"
+          go version -m bin/skyfiles | grep -E -- '-tags=' || true
+
+      - name: Package debug Linux tarball
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          FF_DIR="$RUNNER_TEMP/ffmpeg-static"
+          STAGE="$RUNNER_TEMP/pkg-linux-debug"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" dist
+          cp bin/skyfiles bin/skyfilesd LICENSE README.md "$STAGE/"
+          for tool in ffmpeg ffprobe; do
+            if [ -x "$FF_DIR/$tool" ]; then
+              cp "$FF_DIR/$tool" "$STAGE/$tool"
+              chmod +x "$STAGE/$tool"
+            fi
+          done
+          if [ -e "$FF_DIR/.from-system" ]; then
+            cat > "$STAGE/FFMPEG_DYNAMIC.txt" <<'EOF'
+          ffmpeg/ffprobe in this archive are a copy of the CI runner system
+          binaries (Ubuntu 24.04), not a fully static build. They need the
+          matching Ubuntu 24.04 system libraries at runtime. If thumbnails
+          or media probing do not work, install your own ffmpeg and either
+          put it on PATH next to this archive or set SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE. The SkyFiles UI works without ffmpeg; only
+          thumbnail generation and media probing need it.
+          EOF
+          fi
+          if [ ! -x "$STAGE/ffmpeg" ]; then
+            cat > "$STAGE/FFMPEG_NOT_BUNDLED.txt" <<'EOF'
+          ffmpeg/ffprobe could not be bundled into this dev build (the
+          download failed on the CI runner). SkyFiles runs without them;
+          only thumbnail generation and media probing are disabled. To
+          enable them, install your own ffmpeg/ffprobe and either put
+          them next to skyfiles/skyfilesd, on PATH, or set the
+          SKYFILES_FFMPEG / SKYFILES_FFPROBE environment variables.
+          EOF
+          fi
+          cat > "$STAGE/DEBUG_BUILD.txt" <<'EOF'
+          SkyFiles debug build (built with the skydebug build tag)
+
+          Debug logging is ON by default in this build.
+          Logs are written under the data root in logs/debug.log
+          (Linux data root: ${XDG_DATA_HOME:-~/.local/share}/skyfiles,
+          so typically ~/.local/share/skyfiles/logs/debug.log).
+          To disable debug logging in this build, launch with
+          SKYFILES_DEBUG=0 in the environment.
+          In normal builds, set SKYFILES_DEBUG=1 to enable debug logging.
+          EOF
+          cat > "$STAGE/RUN.txt" <<'EOF'
+          SkyFiles (Linux dev build, unsigned, no installer)
+
+          1. Extract this archive anywhere (keep all files together).
+          2. Run ./skyfiles
+             The app auto-starts the skyfilesd daemon found next to it.
+             Do not move skyfiles away from skyfilesd.
+          3. Requirements on this machine: GTK 4 and WebKitGTK 6.0
+             runtime libraries (Ubuntu 24.04 / Debian 13 or newer), and
+             fuse3 + fusermount3 for native FUSE mounts. Without FUSE,
+             mounts use the built-in WebDAV fallback.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          This is a debug-logging build; see DEBUG_BUILD.txt.
+          EOF
+          tar -czf "dist/SkyFiles-${VERSION}-linux-amd64-debug.tar.gz" -C "$STAGE" .
+          ls -lh dist
+
+      # No .deb/.AppImage in the dev artifact: the current nfpm config
+      # (build/linux/nfpm/nfpm.yaml) installs only bin/skyfiles, with no
+      # skyfilesd next to it, so an installed .deb app could not auto-start
+      # its daemon. The tarballs above are the runnable deliverable; the
+      # release workflow produces .deb/AppImage separately.
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyfiles-linux-amd64
+          path: |
+            dist/*-linux-amd64.tar.gz
+            dist/*-linux-amd64-debug.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Job summary (Linux)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          FFMPEG_BUNDLED: ${{ steps.ffmpeg.outputs.bundled }}
+        run: |
+          {
+            echo "## Dev Builds - Linux (amd64)"
+            echo ""
+            echo "Artifact: skyfiles-linux-amd64"
+            echo ""
+            echo "- SkyFiles-${VERSION}-linux-amd64.tar.gz (normal)"
+            echo "- SkyFiles-${VERSION}-linux-amd64-debug.tar.gz (skydebug: verbose logs by default)"
+            echo ""
+            echo "ffmpeg/ffprobe bundled: ${FFMPEG_BUNDLED} (see FFMPEG_NOT_BUNDLED.txt / FFMPEG_DYNAMIC.txt inside the archive)"
+            echo ""
+            echo "Run: extract the tarball (keep skyfiles and skyfilesd together), then ./skyfiles"
+            echo "Needs GTK4/WebKitGTK 6.0 runtime libraries; FUSE3 mounts need fuse3/fusermount3."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: Windows (amd64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path build/config.yml -Pattern '^\s*version:\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $version) {
+            Write-Error "Could not parse version from build/config.yml"
+            exit 1
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid version: '$version'"
+            exit 1
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "SkyFiles dev build version: $version"
+
+      - name: Install Wails CLI and Go Task
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${env:WAILS_VERSION}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go install github.com/go-task/task/v3/cmd/task@latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wailsBin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $wailsBin
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      # Best-effort static ffmpeg/ffprobe (BtbN Windows build). Never
+      # fails the job; packaging adds FFMPEG_NOT_BUNDLED.txt if missing.
+      - name: Fetch ffmpeg/ffprobe (best effort)
+        id: ffmpeg
+        shell: pwsh
+        run: |
+          $ffDir = Join-Path $env:RUNNER_TEMP "ffmpeg-static"
+          New-Item -ItemType Directory -Force $ffDir | Out-Null
+          $bundled = "false"
+          try {
+            $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
+            $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zip -UseBasicParsing
+            Expand-Archive -Force $zip $extract
+            foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+              $found = Get-ChildItem -Recurse $extract -Filter $tool | Select-Object -First 1
+              if ($found) {
+                Copy-Item -Force $found.FullName (Join-Path $ffDir $tool)
+              }
+            }
+            if (-not (Test-Path (Join-Path $ffDir "ffmpeg.exe")) -or -not (Test-Path (Join-Path $ffDir "ffprobe.exe"))) {
+            throw "ffmpeg.exe/ffprobe.exe not found after extract"
+          }
+          & (Join-Path $ffDir "ffmpeg.exe") -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe -version failed" }
+            $bundled = "true"
+          } catch {
+            Write-Warning "ffmpeg download failed (continuing without bundled ffmpeg): $_"
+            $bundled = "false"
+          }
+          Get-ChildItem $ffDir -ErrorAction SilentlyContinue | Format-Table Name, Length
+          "bundled=$bundled" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      # No skyfuse tag: no WinFsp SDK headers needed on the runner, and
+      # mounts use the WebDAV fallback in these dev artifacts.
+      - name: Build normal app and daemon
+        shell: pwsh
+        run: |
+          Remove-Item Env:EXTRA_TAGS -ErrorAction SilentlyContinue
+          wails3 build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem bin | Format-Table Name, Length
+          $exe = $null
+          if (Test-Path "bin\skyfiles.exe") {
+            $exe = "bin\skyfiles.exe"
+          } else {
+            $candidate = Get-ChildItem bin -Filter *.exe | Where-Object { $_.Name -notmatch 'skyfilesd|installer|setup' } | Select-Object -First 1
+            if ($candidate) { $exe = $candidate.FullName }
+          }
+          if (-not $exe) {
+            Write-Error "No app exe found in bin/ after wails3 build"
+            Get-ChildItem -Recurse bin | Format-Table FullName
+            exit 1
+          }
+          Write-Host "App exe: $exe"
+          go version -m $exe | Select-String -Pattern 'tags' -ErrorAction SilentlyContinue
+          go build -trimpath -o bin\skyfilesd.exe ./cmd/skyfilesd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "bin\skyfilesd.exe")) {
+            Write-Error "bin\skyfilesd.exe missing after go build"
+            exit 1
+          }
+          $normalDir = Join-Path $env:RUNNER_TEMP "normal"
+          New-Item -ItemType Directory -Force $normalDir | Out-Null
+          Copy-Item -Force $exe (Join-Path $normalDir "skyfiles.exe")
+          Copy-Item -Force "bin\skyfilesd.exe" (Join-Path $normalDir "skyfilesd.exe")
+
+      - name: Package normal Windows zip
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ffDir = Join-Path $env:RUNNER_TEMP "ffmpeg-static"
+          $stage = Join-Path $env:RUNNER_TEMP "pkg-windows-normal"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "normal\skyfiles.exe") $stage
+          Copy-Item (Join-Path $env:RUNNER_TEMP "normal\skyfilesd.exe") $stage
+          Copy-Item LICENSE $stage
+          Copy-Item README.md $stage
+          if (Test-Path (Join-Path $ffDir "ffmpeg.exe")) {
+            Copy-Item (Join-Path $ffDir "ffmpeg.exe") $stage
+          }
+          if (Test-Path (Join-Path $ffDir "ffprobe.exe")) {
+            Copy-Item (Join-Path $ffDir "ffprobe.exe") $stage
+          }
+          if (-not (Test-Path (Join-Path $stage "ffmpeg.exe"))) {
+            @'
+          ffmpeg/ffprobe could not be bundled into this dev build (the
+          download failed on the CI runner). SkyFiles runs without them;
+          only thumbnail generation and media probing are disabled. To
+          enable them, put your own ffmpeg.exe/ffprobe.exe next to
+          skyfiles.exe, on PATH, or set the SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE environment variables.
+          '@ | Set-Content -Path (Join-Path $stage "FFMPEG_NOT_BUNDLED.txt") -Encoding utf8
+          }
+          @'
+          SkyFiles (Windows dev build, unsigned, no installer)
+
+          1. Unzip everything into one folder (keep skyfiles.exe,
+             skyfilesd.exe and ffmpeg.exe/ffprobe.exe together).
+          2. Run skyfiles.exe.
+             The app auto-starts the skyfilesd daemon found in the same
+             folder. Do not move skyfiles.exe away from skyfilesd.exe.
+          3. If Windows SmartScreen appears ("Windows protected your
+             PC"), this unsigned dev build is expected: click
+             "More info" and then "Run anyway".
+          4. There is no WinFsp native mount in this dev build, so
+             mounts use the built-in WebDAV fallback. A native WinFsp
+             build is roadmap/manual work, not part of this artifact.
+          5. Microsoft WebView2 runtime (Evergreen) must be present;
+             it ships with current Windows 11 / updated Windows 10.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          '@ | Set-Content -Path (Join-Path $stage "RUN.txt") -Encoding utf8
+          $zipPath = "dist\SkyFiles-${env:VERSION}-windows-amd64.zip"
+          Compress-Archive -Force -Path "$stage\*" -DestinationPath $zipPath
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Build debug app and daemon (skydebug)
+        shell: pwsh
+        run: |
+          $env:EXTRA_TAGS = "skydebug"
+          wails3 build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem bin | Format-Table Name, Length
+          $exe = $null
+          if (Test-Path "bin\skyfiles.exe") {
+            $exe = "bin\skyfiles.exe"
+          } else {
+            $candidate = Get-ChildItem bin -Filter *.exe | Where-Object { $_.Name -notmatch 'skyfilesd|installer|setup' } | Select-Object -First 1
+            if ($candidate) { $exe = $candidate.FullName }
+          }
+          if (-not $exe) {
+            Write-Error "No app exe found in bin/ after wails3 build (debug)"
+            Get-ChildItem -Recurse bin | Format-Table FullName
+            exit 1
+          }
+          Write-Host "Debug app exe: $exe"
+          go version -m $exe | Select-String -Pattern 'tags' -ErrorAction SilentlyContinue
+          go build -tags "skydebug" -trimpath -o bin\skyfilesd.exe ./cmd/skyfilesd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "bin\skyfilesd.exe")) {
+            Write-Error "bin\skyfilesd.exe missing after go build (debug)"
+            exit 1
+          }
+          $debugDir = Join-Path $env:RUNNER_TEMP "debug"
+          New-Item -ItemType Directory -Force $debugDir | Out-Null
+          Copy-Item -Force $exe (Join-Path $debugDir "skyfiles.exe")
+          Copy-Item -Force "bin\skyfilesd.exe" (Join-Path $debugDir "skyfilesd.exe")
+
+      - name: Package debug Windows zip
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ffDir = Join-Path $env:RUNNER_TEMP "ffmpeg-static"
+          $stage = Join-Path $env:RUNNER_TEMP "pkg-windows-debug"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "debug\skyfiles.exe") $stage
+          Copy-Item (Join-Path $env:RUNNER_TEMP "debug\skyfilesd.exe") $stage
+          Copy-Item LICENSE $stage
+          Copy-Item README.md $stage
+          if (Test-Path (Join-Path $ffDir "ffmpeg.exe")) {
+            Copy-Item (Join-Path $ffDir "ffmpeg.exe") $stage
+          }
+          if (Test-Path (Join-Path $ffDir "ffprobe.exe")) {
+            Copy-Item (Join-Path $ffDir "ffprobe.exe") $stage
+          }
+          if (-not (Test-Path (Join-Path $stage "ffmpeg.exe"))) {
+            @'
+          ffmpeg/ffprobe could not be bundled into this dev build (the
+          download failed on the CI runner). SkyFiles runs without them;
+          only thumbnail generation and media probing are disabled. To
+          enable them, put your own ffmpeg.exe/ffprobe.exe next to
+          skyfiles.exe, on PATH, or set the SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE environment variables.
+          '@ | Set-Content -Path (Join-Path $stage "FFMPEG_NOT_BUNDLED.txt") -Encoding utf8
+          }
+          @'
+          SkyFiles debug build (built with the skydebug build tag)
+
+          Debug logging is ON by default in this build.
+          Logs are written under the data root in logs\debug.log
+          (Windows data root: %LOCALAPPDATA%\SkyFiles, so typically
+          %LOCALAPPDATA%\SkyFiles\logs\debug.log).
+          To disable debug logging in this build, launch with
+          SKYFILES_DEBUG=0 in the environment.
+          In normal builds, set SKYFILES_DEBUG=1 to enable debug logging.
+          '@ | Set-Content -Path (Join-Path $stage "DEBUG_BUILD.txt") -Encoding utf8
+          @'
+          SkyFiles (Windows dev build, unsigned, no installer)
+
+          1. Unzip everything into one folder (keep skyfiles.exe,
+             skyfilesd.exe and ffmpeg.exe/ffprobe.exe together).
+          2. Run skyfiles.exe.
+             The app auto-starts the skyfilesd daemon found in the same
+             folder. Do not move skyfiles.exe away from skyfilesd.exe.
+          3. If Windows SmartScreen appears ("Windows protected your
+             PC"), this unsigned dev build is expected: click
+             "More info" and then "Run anyway".
+          4. There is no WinFsp native mount in this dev build, so
+             mounts use the built-in WebDAV fallback. A native WinFsp
+             build is roadmap/manual work, not part of this artifact.
+          5. Microsoft WebView2 runtime (Evergreen) must be present;
+             it ships with current Windows 11 / updated Windows 10.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          This is a debug-logging build; see DEBUG_BUILD.txt.
+          '@ | Set-Content -Path (Join-Path $stage "RUN.txt") -Encoding utf8
+          $zipPath = "dist\SkyFiles-${env:VERSION}-windows-amd64-debug.zip"
+          Compress-Archive -Force -Path "$stage\*" -DestinationPath $zipPath
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyfiles-windows-amd64
+          path: |
+            dist/*-windows-amd64.zip
+            dist/*-windows-amd64-debug.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Job summary (Windows)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          FFMPEG_BUNDLED: ${{ steps.ffmpeg.outputs.bundled }}
+        run: |
+          @"
+          ## Dev Builds - Windows (amd64)
+
+          Artifact: skyfiles-windows-amd64
+
+          - SkyFiles-$env:VERSION-windows-amd64.zip (normal)
+          - SkyFiles-$env:VERSION-windows-amd64-debug.zip (skydebug: verbose logs by default)
+
+          ffmpeg/ffprobe bundled: $env:FFMPEG_BUNDLED (see FFMPEG_NOT_BUNDLED.txt inside the zip if false)
+
+          Run: unzip everything into one folder, then run skyfiles.exe (keep skyfilesd.exe beside it).
+          Unsigned dev build: SmartScreen -> More info -> Run anyway. Mounts use the WebDAV fallback (no WinFsp in dev artifacts).
+          "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  macos:
+    name: macOS (native arch)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve macOS arch
+        id: arch
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW=$(uname -m)
+          case "$RAW" in
+            arm64) ARCH="arm64" ;;
+            x86_64|amd64) ARCH="x64" ;;
+            *) ARCH="$RAW" ;;
+          esac
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "Runner arch: $RAW -> $ARCH"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^  version: "\(.*\)".*/\1/p' build/config.yml | head -n 1)
+          if [ -z "$VERSION" ]; then
+            echo "Could not parse version from build/config.yml" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid version: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SkyFiles dev build version: $VERSION"
+
+      - name: Install Wails CLI and Go Task
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          go install github.com/go-task/task/v3/cmd/task@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        shell: bash
+        run: npm ci
+
+      # ffmpeg is optional. Homebrew ffmpeg links Homebrew dylibs
+      # (/opt/homebrew/...), which do not exist on a stock user Mac, so
+      # packaging only bundles a tool when otool shows no Homebrew/local
+      # library references. This step never fails the job.
+      - name: Install ffmpeg via Homebrew (best effort)
+        id: ffmpeg
+        shell: bash
+        run: |
+          set -uo pipefail
+          check_portable() {
+            local bin="$1"
+            [ -x "$bin" ] || return 1
+            "$bin" -version >/dev/null 2>&1 || return 1
+            if otool -L "$bin" 2>/dev/null | grep -Eq '/opt/homebrew/|/usr/local/(lib|Cellar)/|/opt/local/'; then
+              return 1
+            fi
+            return 0
+          }
+          BREW_PREFIX=$(brew --prefix ffmpeg 2>/dev/null || echo "")
+          if [ -z "$BREW_PREFIX" ] || [ ! -x "$BREW_PREFIX/bin/ffmpeg" ]; then
+            brew install ffmpeg || echo "::warning::brew install ffmpeg failed; continuing without bundled ffmpeg"
+          fi
+          BREW_PREFIX=$(brew --prefix ffmpeg 2>/dev/null || echo "")
+          FFMPEG_SRC=""
+          FFPROBE_SRC=""
+          if [ -n "$BREW_PREFIX" ]; then
+            if check_portable "$BREW_PREFIX/bin/ffmpeg"; then
+              FFMPEG_SRC="$BREW_PREFIX/bin/ffmpeg"
+            fi
+            if check_portable "$BREW_PREFIX/bin/ffprobe"; then
+              FFPROBE_SRC="$BREW_PREFIX/bin/ffprobe"
+            fi
+          fi
+          echo "Portable ffmpeg: ${FFMPEG_SRC:-none}"
+          echo "Portable ffprobe: ${FFPROBE_SRC:-none}"
+          {
+            echo "ffmpeg_src=$FFMPEG_SRC"
+            echo "ffprobe_src=$FFPROBE_SRC"
+          } >> "$GITHUB_OUTPUT"
+
+      # No skyfuse tag: no macFUSE headers needed on the runner, and
+      # mounts use the WebDAV fallback in these dev artifacts.
+      - name: Build normal app bundle and daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_TAGS="private_mac_apis" wails3 build
+          ls -lh bin/ || true
+          # wails3 build produces the raw bin/skyfiles binary (it does not
+          # refresh an existing .app), so always recreate the bundle from
+          # the just-built binary. The task removes any old bundle first.
+          if [ -x "bin/skyfiles" ]; then
+            wails3 task darwin:create:app:bundle
+          elif [ -d "bin/skyfiles.app" ]; then
+            echo "Using app bundle produced by wails3 build (no raw bin/skyfiles)"
+          else
+            echo "No bin/skyfiles and no bin/skyfiles.app after wails3 build" >&2
+            find bin -maxdepth 3 -print || true
+            exit 1
+          fi
+          test -d "bin/skyfiles.app/Contents/MacOS"
+          ls -lh "bin/skyfiles.app/Contents/MacOS"
+          echo "App build info (tags check):"
+          go version -m "bin/skyfiles.app/Contents/MacOS/skyfiles" 2>/dev/null | grep -E -- '-tags=' || go version -m bin/skyfiles 2>/dev/null | grep -E -- '-tags=' || true
+          go build -trimpath -o "$RUNNER_TEMP/skyfilesd-normal" ./cmd/skyfilesd
+          test -x "$RUNNER_TEMP/skyfilesd-normal"
+
+      - name: Package normal macOS zip
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ steps.arch.outputs.arch }}
+          FFMPEG_SRC: ${{ steps.ffmpeg.outputs.ffmpeg_src }}
+          FFPROBE_SRC: ${{ steps.ffmpeg.outputs.ffprobe_src }}
+        run: |
+          set -euo pipefail
+          APP="bin/skyfiles.app"
+          APP_MACOS="$APP/Contents/MacOS"
+          # The desktop app looks for skyfilesd beside its own executable
+          # (Contents/MacOS), so the daemon must live inside the bundle.
+          cp "$RUNNER_TEMP/skyfilesd-normal" "$APP_MACOS/skyfilesd"
+          chmod +x "$APP_MACOS/skyfilesd"
+          BUNDLED=""
+          MISSING=""
+          if [ -n "${FFMPEG_SRC:-}" ] && [ -x "$FFMPEG_SRC" ]; then
+            cp "$FFMPEG_SRC" "$APP_MACOS/ffmpeg"
+            chmod +x "$APP_MACOS/ffmpeg"
+            BUNDLED="$BUNDLED ffmpeg"
+          else
+            MISSING="$MISSING ffmpeg"
+          fi
+          if [ -n "${FFPROBE_SRC:-}" ] && [ -x "$FFPROBE_SRC" ]; then
+            cp "$FFPROBE_SRC" "$APP_MACOS/ffprobe"
+            chmod +x "$APP_MACOS/ffprobe"
+            BUNDLED="$BUNDLED ffprobe"
+          else
+            MISSING="$MISSING ffprobe"
+          fi
+          mkdir -p "$APP/Contents/Resources"
+          cp LICENSE README.md "$APP/Contents/Resources/"
+          # Ad-hoc sign after adding skyfilesd/ffmpeg (unsigned arm64
+          # binaries are killed by the kernel). No Developer ID and no
+          # notarization in dev builds, so Gatekeeper may still prompt.
+          xattr -cr "$APP" || true
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP" || echo "::warning::codesign verify failed for $APP (continuing)"
+          FOLDER="SkyFiles-${VERSION}-macos-${ARCH}"
+          STAGE_ROOT="$RUNNER_TEMP/macos-normal"
+          rm -rf "$STAGE_ROOT"
+          mkdir -p "$STAGE_ROOT/$FOLDER" dist
+          cp -R "$APP" "$STAGE_ROOT/$FOLDER/"
+          cat > "$STAGE_ROOT/$FOLDER/RUN.txt" <<'EOF'
+          SkyFiles (macOS dev build, unsigned, adhoc-signed only)
+
+          1. Unzip this archive. You get a folder containing skyfiles.app
+             (the skyfilesd daemon is inside the bundle at
+             skyfiles.app/Contents/MacOS/skyfilesd).
+          2. First launch: this build is not notarized, so Gatekeeper may
+             refuse to open it. Either right-click (Control-click)
+             skyfiles.app and choose Open, then confirm, or run in
+             Terminal (from the folder containing skyfiles.app):
+               xattr -dr com.apple.quarantine skyfiles.app
+             then open skyfiles.app normally.
+          3. There is no macFUSE native mount in this dev build, so
+             mounts use the built-in WebDAV fallback. A native macFUSE
+             build is roadmap/manual work, not part of this artifact.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          EOF
+          if [ -n "$MISSING" ]; then
+            cat > "$STAGE_ROOT/$FOLDER/FFMPEG_NOT_BUNDLED.txt" <<EOF
+          Not bundled:$MISSING
+          Homebrew ffmpeg/ffprobe normally link Homebrew dylibs that do
+          not exist on a stock Mac, so they are only bundled when no
+          such references are present. SkyFiles runs without them; only
+          thumbnail generation and media probing are disabled. To enable
+          them, install your own ffmpeg (for example: brew install
+          ffmpeg) and either leave it on PATH or set SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE.
+          EOF
+          fi
+          ditto -c -k --keepParent "$STAGE_ROOT/$FOLDER" "dist/SkyFiles-${VERSION}-macos-${ARCH}.zip"
+          ls -lh dist
+          echo "Bundled tools: ${BUNDLED:-none}"
+
+      - name: Build debug app bundle and daemon (skydebug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_TAGS="private_mac_apis,skydebug" wails3 build
+          ls -lh bin/ || true
+          # Always recreate the bundle from the just-built binary: the
+          # normal variant's bin/skyfiles.app is still on disk, and
+          # wails3 build does not refresh it.
+          if [ -x "bin/skyfiles" ]; then
+            wails3 task darwin:create:app:bundle
+          elif [ -d "bin/skyfiles.app" ]; then
+            echo "Using app bundle produced by wails3 build (no raw bin/skyfiles)"
+          else
+            echo "No bin/skyfiles and no bin/skyfiles.app after wails3 build (debug)" >&2
+            find bin -maxdepth 3 -print || true
+            exit 1
+          fi
+          test -d "bin/skyfiles.app/Contents/MacOS"
+          ls -lh "bin/skyfiles.app/Contents/MacOS"
+          echo "Debug app build info (tags check):"
+          go version -m "bin/skyfiles.app/Contents/MacOS/skyfiles" 2>/dev/null | grep -E -- '-tags=' || go version -m bin/skyfiles 2>/dev/null | grep -E -- '-tags=' || true
+          go build -tags "skydebug" -trimpath -o "$RUNNER_TEMP/skyfilesd-debug" ./cmd/skyfilesd
+          test -x "$RUNNER_TEMP/skyfilesd-debug"
+
+      - name: Package debug macOS zip
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ steps.arch.outputs.arch }}
+          FFMPEG_SRC: ${{ steps.ffmpeg.outputs.ffmpeg_src }}
+          FFPROBE_SRC: ${{ steps.ffmpeg.outputs.ffprobe_src }}
+        run: |
+          set -euo pipefail
+          APP="bin/skyfiles.app"
+          APP_MACOS="$APP/Contents/MacOS"
+          cp "$RUNNER_TEMP/skyfilesd-debug" "$APP_MACOS/skyfilesd"
+          chmod +x "$APP_MACOS/skyfilesd"
+          MISSING=""
+          if [ -n "${FFMPEG_SRC:-}" ] && [ -x "$FFMPEG_SRC" ]; then
+            cp "$FFMPEG_SRC" "$APP_MACOS/ffmpeg"
+            chmod +x "$APP_MACOS/ffmpeg"
+          else
+            MISSING="$MISSING ffmpeg"
+          fi
+          if [ -n "${FFPROBE_SRC:-}" ] && [ -x "$FFPROBE_SRC" ]; then
+            cp "$FFPROBE_SRC" "$APP_MACOS/ffprobe"
+            chmod +x "$APP_MACOS/ffprobe"
+          else
+            MISSING="$MISSING ffprobe"
+          fi
+          mkdir -p "$APP/Contents/Resources"
+          cp LICENSE README.md "$APP/Contents/Resources/"
+          xattr -cr "$APP" || true
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP" || echo "::warning::codesign verify failed for $APP (continuing)"
+          FOLDER="SkyFiles-${VERSION}-macos-${ARCH}-debug"
+          STAGE_ROOT="$RUNNER_TEMP/macos-debug"
+          rm -rf "$STAGE_ROOT"
+          mkdir -p "$STAGE_ROOT/$FOLDER" dist
+          cp -R "$APP" "$STAGE_ROOT/$FOLDER/"
+          cat > "$STAGE_ROOT/$FOLDER/RUN.txt" <<'EOF'
+          SkyFiles (macOS dev build, unsigned, adhoc-signed only)
+
+          1. Unzip this archive. You get a folder containing skyfiles.app
+             (the skyfilesd daemon is inside the bundle at
+             skyfiles.app/Contents/MacOS/skyfilesd).
+          2. First launch: this build is not notarized, so Gatekeeper may
+             refuse to open it. Either right-click (Control-click)
+             skyfiles.app and choose Open, then confirm, or run in
+             Terminal (from the folder containing skyfiles.app):
+               xattr -dr com.apple.quarantine skyfiles.app
+             then open skyfiles.app normally.
+          3. There is no macFUSE native mount in this dev build, so
+             mounts use the built-in WebDAV fallback. A native macFUSE
+             build is roadmap/manual work, not part of this artifact.
+          ffmpeg/ffprobe are optional (see FFMPEG_NOT_BUNDLED.txt if present).
+          This is a debug-logging build; see DEBUG_BUILD.txt.
+          EOF
+          cat > "$STAGE_ROOT/$FOLDER/DEBUG_BUILD.txt" <<'EOF'
+          SkyFiles debug build (built with the skydebug build tag)
+
+          Debug logging is ON by default in this build.
+          Logs are written under the data root in logs/debug.log
+          (macOS data root: ~/Library/Application Support/SkyFiles,
+          so typically ~/Library/Application Support/SkyFiles/logs/debug.log).
+          To disable debug logging in this build, launch with
+          SKYFILES_DEBUG=0 in the environment.
+          In normal builds, set SKYFILES_DEBUG=1 to enable debug logging.
+          EOF
+          if [ -n "$MISSING" ]; then
+            cat > "$STAGE_ROOT/$FOLDER/FFMPEG_NOT_BUNDLED.txt" <<EOF
+          Not bundled:$MISSING
+          Homebrew ffmpeg/ffprobe normally link Homebrew dylibs that do
+          not exist on a stock Mac, so they are only bundled when no
+          such references are present. SkyFiles runs without them; only
+          thumbnail generation and media probing are disabled. To enable
+          them, install your own ffmpeg (for example: brew install
+          ffmpeg) and either leave it on PATH or set SKYFILES_FFMPEG /
+          SKYFILES_FFPROBE.
+          EOF
+          fi
+          ditto -c -k --keepParent "$STAGE_ROOT/$FOLDER" "dist/SkyFiles-${VERSION}-macos-${ARCH}-debug.zip"
+          ls -lh dist
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyfiles-macos-${{ steps.arch.outputs.arch }}
+          path: dist/*-macos-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Job summary (macOS)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ steps.arch.outputs.arch }}
+          FFMPEG_SRC: ${{ steps.ffmpeg.outputs.ffmpeg_src }}
+        run: |
+          {
+            echo "## Dev Builds - macOS ($ARCH)"
+            echo ""
+            echo "Artifact: skyfiles-macos-$ARCH"
+            echo ""
+            echo "- SkyFiles-${VERSION}-macos-${ARCH}.zip (normal)"
+            echo "- SkyFiles-${VERSION}-macos-${ARCH}-debug.zip (skydebug: verbose logs by default)"
+            echo ""
+            if [ -n "${FFMPEG_SRC:-}" ]; then
+              echo "ffmpeg/ffprobe: bundled only when portable (no Homebrew dylib refs); see FFMPEG_NOT_BUNDLED.txt in the zip if absent"
+            else
+              echo "ffmpeg/ffprobe: not bundled (Homebrew build not portable or unavailable); see FFMPEG_NOT_BUNDLED.txt in the zip"
+            fi
+            echo ""
+            echo "Run: unzip, then open skyfiles.app inside the folder. Not notarized: right-click Open, or xattr -dr com.apple.quarantine skyfiles.app first."
+            echo "Mounts use the WebDAV fallback (no macFUSE in dev artifacts). Pick the artifact matching your Mac arch (uname -m)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish dev-latest prerelease
+    needs: [linux, windows, macos]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Download workflow artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f -name 'SkyFiles-*' -exec cp -t dist {} +
+          echo "Publishing:"
+          ls -lh dist
+          test -n "$(ls -A dist)"
+
+      - name: Refresh rolling dev-latest prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          NOTES="Rolling unsigned development builds from ${REF_NAME} (${SHA}). Download the archive for your OS/arch; debug variants enable verbose logging by default. These builds are not signed or notarized and use WebDAV fallback mounts on Windows and macOS. See docs/ci-builds.md in the repository for run instructions."
+          if gh release view dev-latest --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit dev-latest --repo "$REPO" --prerelease --title "SkyFiles Dev Builds" --notes "$NOTES"
+          else
+            gh release create dev-latest --repo "$REPO" --prerelease --target "$SHA" --title "SkyFiles Dev Builds" --notes "$NOTES"
+          fi
+          gh release upload dev-latest dist/* --clobber --repo "$REPO"
+          echo "Updated prerelease dev-latest with $(ls dist | wc -l) assets."

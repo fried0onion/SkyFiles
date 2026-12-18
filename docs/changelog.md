@@ -6,7 +6,45 @@ Semantic Versioning. Author/maintainer: fried0onion.
 
 ## [Unreleased]
 
-No unreleased changes yet.
+### Added
+
+- Frontend unit test suite (Vitest 3, headless Node, no jsdom): `vitest`
+  devDependency, `frontend/vitest.config.ts`, `npm test` / `npm run
+  test:watch` scripts, and a minimal `localStorage` stub in
+  `frontend/src/test/setup.ts`. Four suites (94 test cases, 300+ assertions)
+  cover `src/lib/format.ts` helpers (bytes/speed/ETA/clock and relative-date
+  edge cases), the `src/api.ts` path helpers and `ApiError`, the
+  `src/lib/platform.ts` prefs/URL helpers, and `MockSkyApi` behavior
+  (seeded accounts and listings, folder/rename/delete, metadata uploads,
+  pin/favorite, transfer list/summary/history clearing, settings clamping,
+  mount suggestions, account secret handling, search/recent) using a fresh
+  mock instance per test and fake timers for its simulated latency and
+  elapsed-time transfer animation. The Wails adapter module is mocked in
+  Vitest so no desktop host or generated bindings are needed, and the tests
+  are type-checked by `npm run typecheck` without being bundled by Vite.
+- Opt-in debug logging and debug builds: new `internal/debuglog` package
+  (enabled by `SKYFILES_DEBUG=1`, or by default in `skydebug`-tagged builds)
+  writing redacted, rotating `logs/debug.log` plus stderr, instrumented
+  across the daemon, transfers, ops/handles, locks, config, cache, media,
+  mounts, providers (including a sanitized HTTP debug transport), app
+  service, and OAuth; matching frontend console logging (`?debug=1`) in the
+  Wails adapter. See `docs/debugging.md`.
+
+### Documentation
+
+- Rewrote `docs/testing.md` as the canonical test inventory: exact Go test
+  counts per package and per file (170 `Test*` functions across 16 packages,
+  including the `skyfuse`-tagged FUSE test and `internal/debuglog`), how to
+  run Go tests (`-count=1`, tagged FUSE run, `-race` ThreadSanitizer VMA
+  caveat on Linux/arm64), frontend unit-test commands, coverage commands
+  (`go test -coverprofile=coverage.out` + `go tool cover`), CI job roles
+  (including the Dev Builds packaging workflow in `docs/ci-builds.md`),
+  debugging-failing-tests guidance, test-writing conventions, and the
+  remaining gaps (no live OAuth, Windows/macOS runtime, GPU encoders, or
+  component/browser E2E coverage; release workflow not yet run on GitHub
+  runners; CLI has no dedicated package tests).
+- Added a Frontend tests section to `frontend/README.md` with the test
+  commands and a summary of the Vitest suites.
 
 ## [0.1.0] - 2026-12-18
 

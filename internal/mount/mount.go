@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/ops"
 )
@@ -123,8 +124,10 @@ func (m *Manager) Mount(ctx context.Context, scope, mode, target string) (model.
 
 	resolvedScope, scopeName, err := m.resolveScope(scope)
 	if err != nil {
+		debuglog.Warnf("mount", "mount resolve scope failed scope=%s mode=%s err=%v", scope, mode, err)
 		return model.MountRecord{}, err
 	}
+	debuglog.Logf("mount", "mount start scope=%s resolvedScope=%s mode=%s target=%s", scope, resolvedScope, mode, target)
 
 	m.mu.Lock()
 	if m.closed {
@@ -147,14 +150,17 @@ func (m *Manager) Mount(ctx context.Context, scope, mode, target string) (model.
 			}
 			// FUSE is compiled in but could not be mounted in this
 			// environment; fall back to the always-available WebDAV mode.
+			debuglog.Logf("mount", "fuse mount failed, falling back to webdav scope=%s err=%v", resolvedScope, err)
 			rec, err = m.mountWebDAV(resolvedScope, scopeName)
 		} else {
 			rec, err = m.mountWebDAV(resolvedScope, scopeName)
 		}
 	}
 	if err != nil {
+		debuglog.Warnf("mount", "mount failed scope=%s mode=%s err=%v", resolvedScope, mode, err)
 		return model.MountRecord{}, err
 	}
+	debuglog.Logf("mount", "mount created id=%s scope=%s mode=%s location=%s pid=%d", rec.ID, rec.Scope, rec.Mode, rec.Location, rec.PID)
 
 	m.mu.Lock()
 	if m.closed {
@@ -226,6 +232,7 @@ func (m *Manager) mountFuse(scope, scopeName, target string) (model.MountRecord,
 	}
 	closeFn, done, err := startFuse(m.engine, scope, "fuse-"+sessionID, mountpoint)
 	if err != nil {
+		debuglog.Warnf("mount", "fuse start failed scope=%s target=%s err=%v", scope, mountpoint, err)
 		cleanupDir()
 		return model.MountRecord{}, err
 	}
@@ -328,8 +335,10 @@ func (m *Manager) Unmount(ctx context.Context, idOrLocation string) error {
 	}
 	m.mu.Unlock()
 	if am == nil {
+		debuglog.Warnf("mount", "unmount not found key=%s", idOrLocation)
 		return fmt.Errorf("%w: no mount matches %q", model.ErrNotFound, idOrLocation)
 	}
+	debuglog.Logf("mount", "unmount start id=%s mode=%s location=%s", am.record.ID, am.record.Mode, am.record.Location)
 	return m.stopActive(ctx, am)
 }
 
@@ -351,6 +360,11 @@ func (m *Manager) stopActive(ctx context.Context, am *activeMount) error {
 	}
 	if am.cleanup != nil {
 		am.cleanup()
+	}
+	if err != nil {
+		debuglog.Warnf("mount", "mount stop failed id=%s mode=%s location=%s err=%v", am.record.ID, am.record.Mode, am.record.Location, err)
+	} else {
+		debuglog.Logf("mount", "mount stopped id=%s mode=%s location=%s", am.record.ID, am.record.Mode, am.record.Location)
 	}
 	return err
 }
@@ -374,6 +388,7 @@ func (m *Manager) stopMount(id string) error {
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	m.closed = true
+	debuglog.Infof("mount", "mount manager shutdown mounts=%d", len(m.mounts))
 	list := make([]*activeMount, 0, len(m.mounts))
 	for id, am := range m.mounts {
 		list = append(list, am)

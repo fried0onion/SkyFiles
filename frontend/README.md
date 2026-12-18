@@ -15,6 +15,41 @@ npm run typecheck  # tsc --noEmit
 
 Requires Node 20+ (tested on Node 26). No CDN assets; the Inter variable font (latin subset, OFL) is bundled from `src/assets/fonts/`.
 
+## Frontend tests
+
+Headless Vitest unit tests (Node environment, no jsdom/browser) cover the
+pure TypeScript helpers and the in-memory mock backend:
+
+```bash
+cd frontend
+npm install
+npm test             # vitest run
+npm run test:watch   # vitest in watch mode
+npx tsc --noEmit     # strict typecheck also covers the test files
+npm run build        # tsc --noEmit && vite build (tests are not bundled)
+```
+
+What is covered:
+
+- `src/lib/format.test.ts` — byte/speed/ETA/clock formatting and parsing,
+  relative-date and elapsed-time helpers, and small string helpers,
+  including zero, negative and invalid inputs.
+- `src/api.test.ts` — the `fileKey`/`unifiedPath`/`parentPath`/`baseName`/
+  `joinPath` path helpers (root and nested paths) and `ApiError`.
+- `src/lib/platform.test.ts` — UI prefs storage, URL query overrides,
+  Wails-host detection and user-agent platform mapping (with stubbed
+  `localStorage`/`window`/`navigator`).
+- `src/mock/mockApi.test.ts` — `MockSkyApi` behavior on a fresh instance per
+  test (seeded accounts/listings, folder/rename/delete, metadata uploads,
+  pin/favorite, transfer list/summary/history clearing, settings clamping,
+  mount suggestions and lifecycle, account secrets handling, search/recent),
+  driven deterministically with fake timers.
+
+The Wails adapter module is mocked in suites that import `src/api.ts`, so no
+desktop host or generated bindings are needed. See
+[`docs/testing.md`](../docs/testing.md) for the full frontend and Go test
+inventory.
+
 ## Previewing the platform skins
 
 The root element carries `data-platform="macos|windows|linux"`, `data-theme="light|dark"` and `data-transparency="on|off"`. By default the skin follows the OS reported by Wails (or `navigator.userAgent` in the browser) and the theme follows the system preference (`prefers-color-scheme`).

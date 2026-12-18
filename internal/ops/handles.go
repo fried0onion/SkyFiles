@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 	"github.com/fried0onion/SkyFiles/internal/transfer"
@@ -49,6 +50,9 @@ type handleState struct {
 	Handle
 	file        *os.File
 	stagingPath string
+	// writeCalls counts successful Write calls so per-write debug logging
+	// can be throttled (first write, then every 128th).
+	writeCalls int
 }
 
 func copyHandle(h *handleState) *Handle {
@@ -216,6 +220,7 @@ func (e *Engine) Open(ctx context.Context, path, mode, surface, session, owner s
 		}
 		h.LeaseID = lease.ID
 		e.handles[h.ID] = h
+		debuglog.Logf("ops", "handle open id=%s path=%s mode=r surface=%s session=%s size=%d lease=%s", h.ID, h.Path, h.Surface, h.SessionID, h.Size, h.LeaseID)
 		return copyHandle(h), nil
 	}
 
@@ -256,6 +261,7 @@ func (e *Engine) Open(ctx context.Context, path, mode, surface, session, owner s
 		return nil, err
 	}
 	e.handles[h.ID] = h
+	debuglog.Logf("ops", "handle open id=%s path=%s mode=w surface=%s session=%s size=%d lease=%s staging=%s", h.ID, h.Path, h.Surface, h.SessionID, h.Size, h.LeaseID, h.StagingID)
 	return copyHandle(h), nil
 }
 
@@ -334,6 +340,7 @@ func (e *Engine) Create(ctx context.Context, path, mode, surface, session, owner
 		return nil, err
 	}
 	e.handles[h.ID] = h
+	debuglog.Logf("ops", "handle create id=%s path=%s mode=w surface=%s session=%s lease=%s staging=%s", h.ID, h.Path, h.Surface, h.SessionID, h.LeaseID, h.StagingID)
 	return copyHandle(h), nil
 }
 
@@ -458,7 +465,12 @@ func (e *Engine) Write(ctx context.Context, handleID string, offset int64, data 
 		}
 	}
 	if werr != nil {
+		debuglog.Warnf("ops", "handle write failed id=%s path=%s offset=%d len=%d err=%v", h.ID, h.Path, offset, len(data), werr)
 		return n, pathError("write", h.Path, werr)
+	}
+	h.writeCalls++
+	if h.writeCalls == 1 || h.writeCalls%128 == 0 {
+		debuglog.Logf("ops", "handle write id=%s path=%s offset=%d len=%d size=%d calls=%d", h.ID, h.Path, offset, n, h.Size, h.writeCalls)
 	}
 	return n, nil
 }
@@ -497,6 +509,7 @@ func (e *Engine) Truncate(ctx context.Context, handleID string, size int64) erro
 	if err := e.cache.UpdateStagingSize(h.StagingID, size); err != nil {
 		return err
 	}
+	debuglog.Logf("ops", "handle truncate id=%s path=%s size=%d", h.ID, h.Path, size)
 	return nil
 }
 
@@ -533,6 +546,7 @@ func (e *Engine) flushLocked(ctx context.Context, h *handleState) (model.RemoteF
 			conflict = versionFor(remote) != h.Version
 		}
 		if conflict {
+			debuglog.Warnf("ops", "handle flush conflict id=%s path=%s surface=%s session=%s", h.ID, h.Path, h.Surface, h.SessionID)
 			return model.RemoteFile{}, &model.PathError{
 				Op:   "flush",
 				Path: h.Path,
@@ -615,6 +629,7 @@ func (e *Engine) flushLocked(ctx context.Context, h *handleState) (model.RemoteF
 	h.StagingID = ""
 	h.stagingPath = ""
 	h.file = nil
+	debuglog.Logf("ops", "handle flush done id=%s path=%s size=%d protocol=%s verified=%t resumed=%t", h.ID, h.Path, actualSize, protocol, uploadRes.Verified, uploadRes.Resumed)
 	return newF, nil
 }
 
@@ -630,6 +645,9 @@ func (e *Engine) Flush(ctx context.Context, handleID string) error {
 		return fmt.Errorf("%w: handle %s", model.ErrNotFound, handleID)
 	}
 	_, err := e.flushLocked(ctx, h)
+	if err != nil {
+		debuglog.Warnf("ops", "handle flush failed id=%s path=%s err=%v", h.ID, h.Path, err)
+	}
 	return err
 }
 
@@ -645,6 +663,7 @@ func (e *Engine) CloseHandle(ctx context.Context, handleID string) error {
 	}
 	if h.Mode == "w" && h.Dirty {
 		if _, err := e.flushLocked(ctx, h); err != nil {
+			debuglog.Warnf("ops", "handle close flush failed id=%s path=%s err=%v", h.ID, h.Path, err)
 			// Keep the handle and lease alive for a retry.
 			return err
 		}
@@ -664,6 +683,7 @@ func (e *Engine) CloseHandle(ctx context.Context, handleID string) error {
 	}
 	_ = e.locks.Release(h.LeaseID)
 	delete(e.handles, handleID)
+	debuglog.Logf("ops", "handle close id=%s path=%s mode=%s size=%d surface=%s session=%s err=%v", h.ID, h.Path, h.Mode, h.Size, h.Surface, h.SessionID, firstErr)
 	return firstErr
 }
 
@@ -691,5 +711,6 @@ func (e *Engine) AbortHandle(handleID string) error {
 	}
 	_ = e.locks.Release(h.LeaseID)
 	delete(e.handles, handleID)
+	debuglog.Logf("ops", "handle abort id=%s path=%s mode=%s size=%d surface=%s session=%s err=%v", h.ID, h.Path, h.Mode, h.Size, h.Surface, h.SessionID, firstErr)
 	return firstErr
 }

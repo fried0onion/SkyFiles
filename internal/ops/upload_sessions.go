@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/transfer"
 	"github.com/fried0onion/SkyFiles/internal/vfs"
@@ -109,6 +110,7 @@ func (e *Engine) UploadSessionCreate(ctx context.Context, unifiedPath string, si
 	e.uploadExpectedETag[sess.ID] = expectedETag
 	e.uploadMu.Unlock()
 	e.ensureUploadActivity(sess)
+	debuglog.Logf("upload", "session create id=%s path=%s size=%d overwrite=%t surface=%s session=%s", sess.ID, p, sess.Size, sess.Overwrite, surfaceOr(surface), sessionOr(session))
 	return sess, nil
 }
 
@@ -118,10 +120,12 @@ func (e *Engine) UploadSessionCreate(ctx context.Context, unifiedPath string, si
 func (e *Engine) UploadSessionAppend(id string, offset int64, chunk []byte, chunkSHA256 string) (*transfer.UploadSession, error) {
 	sess, err := e.transfers.AppendUpload(id, offset, chunk, chunkSHA256)
 	if err != nil {
+		debuglog.Warnf("upload", "session append failed id=%s offset=%d chunkBytes=%d err=%v", id, offset, len(chunk), err)
 		return nil, err
 	}
 	actID := e.ensureUploadActivity(sess)
 	e.activity.Progress(actID, sess.Received)
+	debuglog.Logf("upload", "session append id=%s offset=%d chunkBytes=%d received=%d size=%d", sess.ID, offset, len(chunk), sess.Received, sess.Size)
 	return sess, nil
 }
 
@@ -192,6 +196,7 @@ func (e *Engine) UploadSessionFinish(ctx context.Context, id, surface, session, 
 		e.activity.SetStatus(actID, "verifying", "")
 	})
 	if uerr != nil {
+		debuglog.Warnf("upload", "session finish failed id=%s path=%s err=%v", id, unified, uerr)
 		if errors.Is(uerr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			e.activity.Cancel(actID)
 		} else {
@@ -209,6 +214,7 @@ func (e *Engine) UploadSessionFinish(ctx context.Context, id, surface, session, 
 		return res, model.RemoteFile{}, serr
 	}
 	e.activity.Complete(actID, res.Verified, res.SHA256, res.Verification, res.Resumed)
+	debuglog.Logf("upload", "session finish done id=%s path=%s size=%d verified=%t verification=%s resumed=%t resumable=%t", id, unified, res.Size, res.Verified, res.Verification, res.Resumed, res.Resumable)
 	e.releaseUploadLease(id)
 	e.clearUploadMaps(id)
 	// The provider now holds the verified bytes. The client staging copy is no
@@ -256,6 +262,9 @@ func (e *Engine) UploadSessionAbort(id string) error {
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
+	if err == nil {
+		debuglog.Logf("upload", "session abort id=%s", id)
+	}
 	return err
 }
 
@@ -300,6 +309,7 @@ func (e *Engine) UploadLocalPath(ctx context.Context, localPath, unifiedPath str
 	if acc.ID == "" {
 		return nil, model.RemoteFile{}, pathError("upload", p, model.ErrNotSupported)
 	}
+	debuglog.Logf("upload", "localPath upload start localPath=%s path=%s size=%d overwrite=%t surface=%s session=%s", src, p, size, surfaceOr(surface), sessionOr(session))
 	// Try to resume a matching pending session.
 	var sess *transfer.UploadSession
 	for _, pending := range e.transfers.ListUploadSessions() {
@@ -322,7 +332,9 @@ func (e *Engine) UploadLocalPath(ctx context.Context, localPath, unifiedPath str
 		if err != nil {
 			return nil, model.RemoteFile{}, err
 		}
+		debuglog.Logf("upload", "localPath upload fresh session id=%s received=%d size=%d", sess.ID, sess.Received, size)
 	} else {
+		debuglog.Logf("upload", "localPath upload resume checkpoint id=%s received=%d size=%d", sess.ID, sess.Received, size)
 		e.ensureUploadActivity(sess)
 	}
 	f, err := os.Open(src)
@@ -356,5 +368,11 @@ func (e *Engine) UploadLocalPath(ctx context.Context, localPath, unifiedPath str
 		}
 	}
 	_ = f.Close()
-	return e.UploadSessionFinish(ctx, sess.ID, surface, session, owner)
+	res, file, ferr := e.UploadSessionFinish(ctx, sess.ID, surface, session, owner)
+	if ferr != nil {
+		debuglog.Warnf("upload", "localPath upload failed id=%s path=%s err=%v", sess.ID, p, ferr)
+		return nil, model.RemoteFile{}, ferr
+	}
+	debuglog.Logf("upload", "localPath upload done id=%s path=%s size=%d verified=%t resumed=%t", sess.ID, p, res.Size, res.Verified, res.Resumed)
+	return res, file, nil
 }

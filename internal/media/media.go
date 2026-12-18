@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -189,6 +190,8 @@ func (s *Service) runFFmpeg(runCtx context.Context, workDir, src, outName string
 	}
 	args = append(args, codecArgs...)
 	args = append(args, outName)
+	debuglog.Logf("media", "thumbnail ffmpeg start src=%s out=%s", debuglog.Redact(src), debuglog.Redact(outName))
+	ffmpegStarted := time.Now()
 	cmd := exec.CommandContext(runCtx, s.ffmpegPath, args...)
 	cmd.Dir = workDir
 	cmd.Env = paths.ChildEnv(s.layout)
@@ -196,6 +199,7 @@ func (s *Service) runFFmpeg(runCtx context.Context, workDir, src, outName string
 	cmd.Stderr = &stderr
 	cmd.Stdout = io.Discard
 	if err := cmd.Run(); err != nil {
+		debuglog.Warnf("media", "thumbnail ffmpeg failed src=%s durationMs=%d err=%v", debuglog.Redact(src), time.Since(ffmpegStarted).Milliseconds(), err)
 		if runCtx.Err() != nil {
 			return runCtx.Err()
 		}

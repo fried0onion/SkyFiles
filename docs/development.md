@@ -30,6 +30,7 @@ internal/
   activity/                Active transfer progress/speed + persistent history
   mount/                   cgofuse FUSE backend (skyfuse), loopback WebDAV fallback, mount manager
   daemon/                  Loopback HTTP API, client, discovery/auto-start, media endpoints, OAuth flows
+  debuglog/                Opt-in debug logging (env/build-tag enablement, redaction, rotation)
   appservice/              Wails-bound Service.Call bridge, platform info, app lifecycle, uninstall
   oauth/                   OAuth 2.0 PKCE loopback flow and refresh
   uninstall/               Plan/execute cleanup modes, dirty-staging protection, integration replay
@@ -165,6 +166,8 @@ package tasks (`wails3 task linux:package`, `darwin:package:dmg`,
 | `SKYFILES_DAEMON_BIN` | Explicit path to the `skyfilesd` executable used by daemon auto-start. Default search: sibling of current executable, then `PATH`. |
 | `SKYFILES_FFMPEG`, `SKYFILES_FFPROBE` | Override media tool paths. Precedence: env → executable directory → `PATH`. |
 | `SKYFILES_START_PATH` | Optional initial Wails window path/query for diagnostics, for example `/?account=acc_x&path=/Photos`. |
+| `SKYFILES_DEBUG` | Enables debug logging when truthy (`1`/`true`/`yes`/`on`); explicitly falsy (`0`/`false`/`no`/`off`) also silences `skydebug` builds. See [debugging.md](debugging.md). |
+| `SKYFILES_DEBUG_STDERR` | Set to `0`/`false`/`no`/`off` to stop mirroring debug lines to stderr (file logging unaffected). |
 | `TMPDIR`, `TMP`, `TEMP` | Replaced for child processes by `paths.ChildEnv` to `<data root>/tmp`; do not rely on OS temp for SkyFiles artifacts. |
 
 ## 4. Build tags
@@ -176,6 +179,7 @@ package tasks (`wails3 task linux:package`, `darwin:package:dmg`,
 | `skyfuse,private_mac_apis` | macOS | FUSE via macFUSE/FUSE-T plus Wails `private_mac_apis` for transparent WKWebView over Liquid Glass |
 | `private_mac_apis` | macOS | Wails transparent WKWebView path; official release workflow uses this without `skyfuse` so macOS falls back to WebDAV unless macFUSE headers are added on the runner |
 | no `skyfuse` | Any | Compiles `fuse_stub.go`: explicit FUSE mounts return a clear "built without FUSE support; rebuild with -tags skyfuse (Linux also fuse3)" error; `auto` mode and WebDAV continue to work |
+| `skydebug` | All | Debug builds: `internal/debuglog` defaults to enabled (unless `SKYFILES_DEBUG` is explicitly falsy); normal builds require `SKYFILES_DEBUG=1`. See [debugging.md](debugging.md) |
 | `production` | All (added by Wails) | Wails/Task production build tag; do not pass it manually for plain Go builds |
 | `server` | All (Wails optional) | Wails server-mode tag used by generic template tasks; not part of SkyFiles normal release flow |
 
@@ -389,3 +393,14 @@ patch notes in `third_party/cgofuse/SKYFILES_PATCH.md` if updating it.
 6. Update [UNINSTALL.md](UNINSTALL.md)/[RELEASING.md](RELEASING.md) if cleanup
    modes, flags, packaging, versioning or signing steps change, and run a
    link-check script over `docs/**/*.md` before finishing.
+
+## 9. Debugging
+
+Debug logging is opt-in: set `SKYFILES_DEBUG=1` for a normal binary, or build
+with the `skydebug` tag to default to verbose logging (silence with
+`SKYFILES_DEBUG=0`). Lines go to `<data root>/logs/debug.log` (rotated at
+8 MiB) and stderr (disable with `SKYFILES_DEBUG_STDERR=0`); the frontend
+logs to the webview console with `?debug=1`. See [debugging.md](debugging.md)
+for enablement, log locations, categories, redaction rules, and how to
+collect logs for bug reports. Logging must never panic, leak secrets, or
+prevent startup — see the `internal/debuglog` package documentation.

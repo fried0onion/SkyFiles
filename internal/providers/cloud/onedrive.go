@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -803,6 +804,7 @@ func (o *OneDrive) onedriveVerifyResult(ctx context.Context, src io.ReaderAt, re
 		}
 		verification = "size+sha1"
 	}
+	debuglog.Logf("provider", "onedrive resumable verified remote=%s size=%d verification=%s resumed=%t", remote, opts.Size, verification, resumed)
 	return &providers.ResumableUploadResult{
 		File:         rf,
 		Verified:     true,
@@ -834,6 +836,7 @@ func (o *OneDrive) onedriveSessionStatus(ctx context.Context, uploadURL string) 
 // model.ErrIntegrity and the remote file is kept for inspection.
 func (o *OneDrive) ResumableUpload(ctx context.Context, src io.ReaderAt, opts providers.ResumableUploadOptions) (*providers.ResumableUploadResult, error) {
 	remote := model.NormalizePath(opts.Path)
+	debuglog.Logf("provider", "onedrive resumable start remote=%s size=%d checkpointPresent=%t overwrite=%t", remote, opts.Size, len(opts.Checkpoint) > 0, opts.Overwrite)
 	if remote == "/" {
 		return nil, model.ErrInvalidPath
 	}

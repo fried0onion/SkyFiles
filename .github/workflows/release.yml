@@ -79,7 +79,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libx11-dev \
             libgtk-4-dev libwebkitgtk-6.0-dev \
-            libfuse3-dev fuse3
+            libfuse3-dev fuse3 libayatana-appindicator3-dev
 
       - name: Install Wails CLI
         run: |
@@ -342,6 +342,24 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/skyfilesd-arm64 ./cmd/skyfilesd
           lipo -create -output bin/skyfilesd bin/skyfilesd-amd64 bin/skyfilesd-arm64
           rm -f bin/skyfilesd-amd64 bin/skyfilesd-arm64
+
+      # The desktop app looks for skyfilesd beside its own executable
+      # (Contents/MacOS), so the daemon must live inside the bundle.
+      # This runs before signing/notarization and before the DMG step
+      # below, which packages this existing bundle (bin/skyfiles.app).
+      - name: Bundle skyfilesd inside the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="bin/skyfiles.app"
+          if [ ! -d "$APP/Contents/MacOS" ]; then
+            echo "App bundle not found at $APP (Contents/MacOS missing)" >&2
+            find bin -maxdepth 2 -print || true
+            exit 1
+          fi
+          cp bin/skyfilesd "$APP/Contents/MacOS/skyfilesd"
+          chmod +x "$APP/Contents/MacOS/skyfilesd"
+          ls -lh "$APP/Contents/MacOS"
 
       - name: Import signing certificate and sign app
         if: env.APPLE_CERTIFICATE != ''

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
@@ -576,6 +577,7 @@ func (p *S3Provider) ResumableUpload(ctx context.Context, src io.ReaderAt, opts 
 		return nil, errors.New("S3 upload: nil source")
 	}
 	remote := model.NormalizePath(opts.Path)
+	debuglog.Logf("provider", "s3 resumable start remote=%s size=%d checkpointPresent=%t overwrite=%t", remote, opts.Size, len(opts.Checkpoint) > 0, opts.Overwrite)
 	if remote == "/" || remote == "" {
 		return nil, fmt.Errorf("%w: cannot upload to S3 root", model.ErrInvalidPath)
 	}
@@ -640,6 +642,7 @@ func (p *S3Provider) ResumableUpload(ctx context.Context, src io.ReaderAt, opts 
 				done += localPart.Size
 			}
 			parsed.Parts = accepted
+			debuglog.Logf("provider", "s3 resumable resumed remote=%s acceptedParts=%d done=%d totalParts=%d", remote, len(accepted), done, totalPart)
 			cp = parsed
 		}
 	}
@@ -667,6 +670,7 @@ func (p *S3Provider) ResumableUpload(ctx context.Context, src io.ReaderAt, opts 
 			Parts:     make([]s3CheckpointPart, 0),
 			CreatedAt: p.nowUTC(),
 		}
+		debuglog.Logf("provider", "s3 resumable session created remote=%s partSize=%d totalParts=%d", remote, partSize, totalPart)
 		if err := p.emitCheckpoint(cp, opts.OnCheckpoint); err != nil {
 			return nil, fmt.Errorf("S3 upload %s: persist checkpoint: %w", remote, err)
 		}
@@ -713,6 +717,7 @@ func (p *S3Provider) ResumableUpload(ctx context.Context, src io.ReaderAt, opts 
 			SHA256:     localSHA,
 			Size:       n,
 		})
+		debuglog.Logf("provider", "s3 resumable part uploaded remote=%s part=%d/%d size=%d checkpointParts=%d", remote, partNumber, totalPart, n, len(cp.Parts))
 		if err := p.emitCheckpoint(cp, opts.OnCheckpoint); err != nil {
 			// Preserve the remote session so the caller can resume.
 			return nil, fmt.Errorf("S3 upload %s: persist checkpoint: %w", remote, err)
@@ -757,9 +762,11 @@ func (p *S3Provider) ResumableUpload(ctx context.Context, src io.ReaderAt, opts 
 	}
 	verification, err := verifyS3MultipartResult(src, opts.Size, wantSHA, cs, expectedETag)
 	if err != nil {
+		debuglog.Warnf("provider", "s3 resumable verification failed remote=%s err=%v", remote, err)
 		p.abortMultipartUpload(ctx, key, cp.UploadID)
 		return nil, err
 	}
+	debuglog.Logf("provider", "s3 resumable verified remote=%s verification=%s parts=%d resumed=%t", remote, verification, len(cp.Parts), resumed)
 	return &ResumableUploadResult{
 		File:         file,
 		Verified:     true,
@@ -888,6 +895,7 @@ func (p *S3Provider) resumableUploadZero(ctx context.Context, remote, key string
 	} else if shaVerified {
 		verification = "size+sha256"
 	}
+	debuglog.Logf("provider", "s3 resumable verified (empty) remote=%s verification=%s", remote, verification)
 	return &ResumableUploadResult{
 		File:         file,
 		Verified:     true,

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -125,6 +126,7 @@ func Open(layout paths.Layout) (*Store, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	debuglog.Logf("config", "open root=%s accounts=%d favorites=%d", layout.Root, len(s.data.Accounts), len(s.data.Favorites))
 	return s, nil
 }
 
@@ -368,6 +370,7 @@ func (s *Store) AddAccount(provider, name, alias string, cfg, credentials map[st
 		_ = s.saveVaultLocked()
 		return model.Account{}, err
 	}
+	debuglog.Logf("config", "account added id=%s provider=%s alias=%s configKeys=%d credentialKeys=%d", acc.ID, acc.Provider, acc.Alias, len(cfg), len(credentials))
 	return cloneAccount(acc), nil
 }
 
@@ -449,6 +452,7 @@ func (s *Store) UpdateAccount(id string, name *string, cfg, credentials map[stri
 		restoreVault()
 		return model.Account{}, err
 	}
+	debuglog.Logf("config", "account updated id=%s provider=%s alias=%s nameChanged=%t configProvided=%t credentialsProvided=%t", acc.ID, acc.Provider, acc.Alias, name != nil, cfg != nil, credentials != nil)
 	return cloneAccount(*acc), nil
 }
 
@@ -487,6 +491,7 @@ func (s *Store) RemoveAccount(id string) (model.Account, error) {
 		return model.Account{}, err
 	}
 	_ = s.saveVaultLocked()
+	debuglog.Logf("config", "account removed id=%s provider=%s alias=%s vaultDeleted=true", acc.ID, acc.Provider, acc.Alias)
 	return acc, nil
 }
 
@@ -550,7 +555,11 @@ func (s *Store) SetCredentials(accountID string, values map[string]string) error
 	if _, err := s.accountLocked(accountID); err != nil {
 		return err
 	}
-	return s.setSecretLocked(accountID, values)
+	if err := s.setSecretLocked(accountID, values); err != nil {
+		return err
+	}
+	debuglog.Logf("config", "vault updated account=%s credentialKeys=%d", accountID, len(values))
+	return nil
 }
 
 // ----------------------------------------------------------------- settings
@@ -606,6 +615,7 @@ func (s *Store) SaveSettings(in Settings) (Settings, error) {
 		s.data.Settings = prev
 		return Settings{}, err
 	}
+	debuglog.Logf("config", "settings saved cacheLimitBytes=%d thumbnailLimitBytes=%d hotRetentionDays=%d minFreeBytes=%d theme=%s engine=%s thumbnailsEnabled=%t autoStart=%t", in.CacheLimitBytes, in.ThumbnailLimitBytes, in.HotRetentionDays, in.MinFreeBytes, in.Theme, in.VideoPlayerEngine, in.ThumbnailsEnabled, in.AutoStart)
 	return in, nil
 }
 
@@ -618,6 +628,7 @@ func (s *Store) ResetDaemonToken() (string, error) {
 		return "", err
 	}
 	tok := hex.EncodeToString(b[:])
+	debuglog.Logf("config", "daemon token reset")
 	return tok, nil
 }
 
@@ -642,7 +653,11 @@ func (s *Store) AddFavorite(path string) (bool, error) {
 	}
 	s.data.Favorites = append(s.data.Favorites, path)
 	sort.Strings(s.data.Favorites)
-	return true, s.saveLocked()
+	err := s.saveLocked()
+	if err == nil {
+		debuglog.Logf("config", "favorite added path=%s", path)
+	}
+	return true, err
 }
 
 // RemoveFavorite removes a favorite; returns false when it was not present.
@@ -653,7 +668,11 @@ func (s *Store) RemoveFavorite(path string) (bool, error) {
 	for i, f := range s.data.Favorites {
 		if f == path {
 			s.data.Favorites = append(s.data.Favorites[:i], s.data.Favorites[i+1:]...)
-			return true, s.saveLocked()
+			err := s.saveLocked()
+			if err == nil {
+				debuglog.Logf("config", "favorite removed path=%s", path)
+			}
+			return true, err
 		}
 	}
 	return false, nil
@@ -696,7 +715,11 @@ func (s *Store) AddRecent(path, accountID, name, action string) error {
 		}
 	}
 	s.data.Recent = out
-	return s.saveLocked()
+	err := s.saveLocked()
+	if err == nil {
+		debuglog.Logf("config", "recent added path=%s account=%s action=%s", path, accountID, action)
+	}
+	return err
 }
 
 // ClearRecent removes all recent entries.
@@ -704,7 +727,11 @@ func (s *Store) ClearRecent() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data.Recent = []model.RecentEntry{}
-	return s.saveLocked()
+	err := s.saveLocked()
+	if err == nil {
+		debuglog.Logf("config", "recent cleared")
+	}
+	return err
 }
 
 func cleanVfs(p string) string {

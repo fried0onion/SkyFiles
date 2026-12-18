@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -1036,6 +1037,8 @@ func (m *Manager) evictForNeedLocked(now time.Time, protectKey string, need func
 	}
 	victims := m.sortedVictimsLocked(now, protectKey)
 	changed := false
+	evicted := 0
+	var freed int64
 	for _, v := range victims {
 		needed, err = need()
 		if err != nil {
@@ -1054,6 +1057,11 @@ func (m *Manager) evictForNeedLocked(now time.Time, protectKey string, need func
 			return err
 		}
 		changed = true
+		evicted++
+		if v.Size > 0 {
+			freed += v.Size
+		}
+		debuglog.Logf("cache", "evict entry path=%s class=%s kind=%s size=%d victimsRemaining=%d", v.Path, v.Class, v.Kind, v.Size, len(victims)-evicted)
 	}
 	needed, err = need()
 	if err != nil {
@@ -1067,7 +1075,11 @@ func (m *Manager) evictForNeedLocked(now time.Time, protectKey string, need func
 			return werr
 		}
 	}
+	if changed {
+		debuglog.Logf("cache", "eviction summary entries=%d freedBytes=%d protectKey=%s", evicted, freed, protectKey != "")
+	}
 	if needed {
+		debuglog.Warnf("cache", "eviction insufficient entries=%d freedBytes=%d", evicted, freed)
 		return fmt.Errorf("%w: cache budget cannot be satisfied", model.ErrInsufficientStorage)
 	}
 	return nil
@@ -1119,6 +1131,7 @@ func (m *Manager) clearThumbsLocked() error {
 func (m *Manager) Clear(kind string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	debuglog.Logf("cache", "clear kind=%s entries=%d thumbs=%d", kind, len(m.entries), len(m.thumbs))
 	switch kind {
 	case "thumbs":
 		if err := m.clearThumbsLocked(); err != nil {

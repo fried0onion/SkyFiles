@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
@@ -88,6 +89,7 @@ func (m *Manager) pruneLocked(now time.Time) {
 	for id, l := range m.leases {
 		if !l.ExpiresAt.IsZero() && !now.Before(l.ExpiresAt) {
 			delete(m.leases, id)
+			debuglog.Logf("locks", "lease expired id=%s path=%s mode=%s surface=%s session=%s", l.ID, l.Path, l.Mode, l.Surface, l.SessionID)
 		}
 	}
 }
@@ -148,6 +150,7 @@ func (m *Manager) AcquireRead(accountID, path, surface, sessionID, owner, versio
 	now := m.now()
 	m.pruneLocked(now)
 	l := m.newLeaseLocked(accountID, path, "read", surface, sessionID, owner, version, now)
+	debuglog.Logf("locks", "acquire read allowed id=%s path=%s surface=%s session=%s", l.ID, l.Path, l.Surface, l.SessionID)
 	return cloneLease(l), nil
 }
 
@@ -166,9 +169,11 @@ func (m *Manager) AcquireWrite(accountID, path, surface, sessionID, owner, versi
 		if l.SessionID == sessionID {
 			continue
 		}
+		debuglog.Warnf("locks", "acquire write denied path=%s surface=%s session=%s holderSurface=%s holderMode=%s holderSession=%s", path, surface, sessionID, l.Surface, l.Mode, l.SessionID)
 		return nil, lockedErr(l)
 	}
 	l := m.newLeaseLocked(accountID, path, "write", surface, sessionID, owner, version, now)
+	debuglog.Logf("locks", "acquire write allowed id=%s path=%s surface=%s session=%s", l.ID, l.Path, l.Surface, l.SessionID)
 	return cloneLease(l), nil
 }
 
@@ -193,6 +198,9 @@ func (m *Manager) Renew(leaseID string) error {
 func (m *Manager) Release(leaseID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if l, ok := m.leases[leaseID]; ok {
+		debuglog.Logf("locks", "release id=%s path=%s mode=%s surface=%s session=%s", l.ID, l.Path, l.Mode, l.Surface, l.SessionID)
+	}
 	delete(m.leases, leaseID)
 	return nil
 }
@@ -201,10 +209,15 @@ func (m *Manager) Release(leaseID string) error {
 func (m *Manager) ReleaseSession(sessionID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	released := 0
 	for id, l := range m.leases {
 		if l.SessionID == sessionID {
 			delete(m.leases, id)
+			released++
 		}
+	}
+	if released > 0 {
+		debuglog.Logf("locks", "release session session=%s leases=%d", sessionID, released)
 	}
 }
 
@@ -273,6 +286,7 @@ func (m *Manager) CheckMutation(accountID, path, surface, sessionID string, recu
 			continue
 		}
 		if l.Path == path || (recursive && pathContains(path, l.Path)) {
+			debuglog.Warnf("locks", "checkMutation blocked path=%s recursive=%t surface=%s session=%s holderSurface=%s holderMode=%s holderPath=%s", path, recursive, surface, sessionID, l.Surface, l.Mode, l.Path)
 			return lockedErr(l)
 		}
 	}
@@ -292,6 +306,7 @@ func (m *Manager) CheckRename(accountID, src, dst, surface, sessionID string) er
 			continue
 		}
 		if pathContains(src, l.Path) || pathContains(dst, l.Path) {
+			debuglog.Warnf("locks", "checkRename blocked src=%s dst=%s surface=%s session=%s holderSurface=%s holderMode=%s holderPath=%s", src, dst, surface, sessionID, l.Surface, l.Mode, l.Path)
 			return lockedErr(l)
 		}
 	}

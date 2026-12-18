@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
@@ -38,8 +39,13 @@ func (e *Engine) Pin(ctx context.Context, path, surface, session string) error {
 	}
 	defer e.locks.Release(lease.ID)
 
+	debuglog.Logf("ops", "pin start path=%s size=%d surface=%s session=%s", p, info.Size, surface, session)
 	if e.cache.IsFull(acc.ID, p, version) {
-		return e.cache.Pin(acc.ID, p, version, info.Size)
+		err := e.cache.Pin(acc.ID, p, version, info.Size)
+		if err == nil {
+			debuglog.Logf("ops", "pin done (already full) path=%s size=%d", p, info.Size)
+		}
+		return err
 	}
 	limits := e.cache.Limits()
 	if info.Size > limits.ContentBytes {
@@ -114,6 +120,7 @@ func (e *Engine) Pin(ctx context.Context, path, surface, session string) error {
 		_ = e.cache.DiscardStaging(sid)
 		return err
 	}
+	debuglog.Logf("ops", "pin done path=%s size=%d", p, info.Size)
 	return nil
 }
 
@@ -137,7 +144,11 @@ func (e *Engine) Unpin(ctx context.Context, path string) error {
 	if info.IsDir {
 		return pathError("unpin", p, model.ErrNotFile)
 	}
-	return e.cache.Unpin(acc.ID, p, versionFor(info))
+	err = e.cache.Unpin(acc.ID, p, versionFor(info))
+	if err == nil {
+		debuglog.Logf("ops", "unpin path=%s size=%d", p, info.Size)
+	}
+	return err
 }
 
 // Pinned reports whether a path is currently pinned in the cache.

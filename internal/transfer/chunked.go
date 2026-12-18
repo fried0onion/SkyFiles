@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -177,6 +178,7 @@ func (m *Manager) CreateUpload(accountID, remotePath string, size int64, overwri
 		return nil, fmt.Errorf("write upload session: %w", err)
 	}
 	s := j.session()
+	debuglog.Logf("upload", "chunked session created id=%s remote=%s size=%d overwrite=%t", s.ID, s.RemotePath, s.Size, s.Overwrite)
 	return &s, nil
 }
 
@@ -207,6 +209,7 @@ func (m *Manager) AppendUpload(id string, offset int64, chunk []byte, chunkSHA25
 		return nil, fmt.Errorf("%w: upload session %s is %s, not staging", model.ErrConflict, id, j.State)
 	}
 	if offset < 0 || offset != j.Received {
+		debuglog.Warnf("upload", "chunked append offset mismatch id=%s expected=%d actual=%d", id, j.Received, offset)
 		return nil, &OffsetError{Expected: j.Received, Actual: offset}
 	}
 	if chunkSHA256 != "" {
@@ -258,6 +261,7 @@ func (m *Manager) AppendUpload(id string, offset int64, chunk []byte, chunkSHA25
 		return nil, fmt.Errorf("write upload session: %w", err)
 	}
 	s := j.session()
+	debuglog.Logf("upload", "chunked append id=%s offset=%d chunkBytes=%d received=%d size=%d", s.ID, offset, len(chunk), s.Received, s.Size)
 	return &s, nil
 }
 
@@ -340,6 +344,7 @@ func (m *Manager) FinishUpload(ctx context.Context, id string, prov providers.Pr
 		return nil, fmt.Errorf("write upload session: %w", err)
 	}
 
+	debuglog.Logf("upload", "chunked finish start id=%s remote=%s received=%d size=%d", id, j.RemotePath, j.Received, size)
 	res, upErr := m.UploadStaged(ctx, prov, j.LocalPath, UploadStagedOptions{
 		AccountID:    j.AccountID,
 		RemotePath:   j.RemotePath,
@@ -350,6 +355,7 @@ func (m *Manager) FinishUpload(ctx context.Context, id string, prov providers.Pr
 		OnProgress:   onProgress,
 	})
 	if upErr != nil {
+		debuglog.Warnf("upload", "chunked finish failed id=%s remote=%s err=%v", id, j.RemotePath, upErr)
 		j.State = "staging"
 		j.Error = upErr.Error()
 		j.UpdatedAt = m.now()
@@ -359,6 +365,7 @@ func (m *Manager) FinishUpload(ctx context.Context, id string, prov providers.Pr
 	if err := os.Remove(m.uploadSessionJSONPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove upload session: %w", err)
 	}
+	debuglog.Logf("upload", "chunked finish done id=%s remote=%s size=%d verified=%t verification=%s resumed=%t resumable=%t", id, j.RemotePath, res.Size, res.Verified, res.Verification, res.Resumed, res.Resumable)
 	return res, nil
 }
 
@@ -389,6 +396,7 @@ func (m *Manager) AbortUpload(id string) error {
 		return fmt.Errorf("remove upload staging part: %w", err)
 	}
 	m.removeUploadJournalsForStaging(localPath)
+	debuglog.Logf("upload", "chunked session aborted id=%s remote=%s received=%d", id, j.RemotePath, j.Received)
 	return nil
 }
 

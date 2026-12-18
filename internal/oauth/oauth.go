@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 )
 
 // Config describes one OAuth provider application.
@@ -123,10 +125,13 @@ func requestToken(ctx context.Context, hc *http.Client, tokenURL string, form ur
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	tokenStarted := time.Now()
 	resp, err := hc.Do(req)
 	if err != nil {
+		debuglog.Warnf("oauth", "token request failed url=%s durationMs=%d err=%v", debuglog.Redact(tokenURL), time.Since(tokenStarted).Milliseconds(), err)
 		return nil, fmt.Errorf("token request: %w", err)
 	}
+	debuglog.Logf("oauth", "token request url=%s status=%d durationMs=%d", debuglog.Redact(tokenURL), resp.StatusCode, time.Since(tokenStarted).Milliseconds())
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var tr tokenResponse
@@ -236,6 +241,7 @@ func BeginLoopback(cfg Config) (*Flow, error) {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		debuglog.Warnf("oauth", "callback listener failed addr=%s err=%v", addr, err)
 		return nil, fmt.Errorf("oauth callback listener: %w", err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -276,26 +282,35 @@ func BeginLoopback(cfg Config) (*Flow, error) {
 			}
 		}
 		if e := q.Get("error"); e != "" {
+			debuglog.Logf("oauth", "callback denied error=%s", e)
 			desc := q.Get("error_description")
 			fmt.Fprintf(w, "<html><body style='font-family:system-ui;padding:40px'><h2>Sign-in was cancelled</h2><p>%s</p><p>You can close this window and return to SkyFiles.</p></body></html>", html.EscapeString(strings.TrimSpace(e+" "+desc)))
 			send(callbackResult{err: fmt.Errorf("authorization denied: %s", e)})
 			return
 		}
 		if q.Get("state") != state {
+			debuglog.Warnf("oauth", "callback state mismatch")
 			http.Error(w, "invalid state", http.StatusBadRequest)
 			send(callbackResult{err: errors.New("oauth state mismatch")})
 			return
 		}
 		if q.Get("code") == "" {
+			debuglog.Warnf("oauth", "callback missing code")
 			http.Error(w, "missing code", http.StatusBadRequest)
 			send(callbackResult{err: errors.New("oauth callback missing code")})
 			return
 		}
+		debuglog.Logf("oauth", "callback received")
 		fmt.Fprint(w, "<html><body style='font-family:system-ui;padding:40px'><h2>SkyFiles is connected</h2><p>You can close this window and return to SkyFiles.</p></body></html>")
 		send(callbackResult{code: q.Get("code")})
 	})
 	f.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = f.srv.Serve(ln) }()
+	authHost := cfg.AuthURL
+	if parsed, perr := url.Parse(cfg.AuthURL); perr == nil && parsed.Host != "" {
+		authHost = parsed.Host
+	}
+	debuglog.Logf("oauth", "loopback flow begun redirectPort=%d authHost=%s", port, debuglog.Redact(authHost))
 	return f, nil
 }
 
@@ -322,10 +337,13 @@ func (f *Flow) Wait(ctx context.Context) (*Token, error) {
 	var cb callbackResult
 	select {
 	case <-ctx.Done():
+		debuglog.Warnf("oauth", "wait canceled err=%v", ctx.Err())
 		return nil, ctx.Err()
 	case <-f.done:
+		debuglog.Warnf("oauth", "wait flow closed")
 		return nil, context.Canceled
 	case <-timer.C:
+		debuglog.Warnf("oauth", "wait timed out")
 		return nil, errors.New("sign-in timed out")
 	case cb = <-f.ch:
 	}
@@ -334,8 +352,10 @@ func (f *Flow) Wait(ctx context.Context) (*Token, error) {
 	}
 	tok, err := ExchangeCode(ctx, nil, f.cfg, cb.code, f.verifier, f.RedirectURI)
 	if err != nil {
+		debuglog.Warnf("oauth", "code exchange failed err=%v", err)
 		return nil, err
 	}
+	debuglog.Logf("oauth", "code exchange complete hasRefreshToken=%t", tok.RefreshToken != "")
 	return tok, nil
 }
 

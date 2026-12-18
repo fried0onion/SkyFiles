@@ -135,7 +135,7 @@ func newWebDAVProvider(account model.Account, secrets map[string]string) (Provid
 		username:        strings.TrimSpace(account.Config["username"]),
 		password:        password,
 		token:           token,
-		client:          &http.Client{Timeout: 60 * time.Second},
+		client:          &http.Client{Timeout: 60 * time.Second, Transport: DebugWrapTransport(nil)},
 	}, nil
 }
 
@@ -143,9 +143,9 @@ var _ Provider = (*WebDAVProvider)(nil)
 
 func (p *WebDAVProvider) httpClient() *http.Client {
 	if p.client != nil {
-		return p.client
+		return DebugHTTPClient(p.client)
 	}
-	return http.DefaultClient
+	return DebugHTTPClient(http.DefaultClient)
 }
 
 func escapeWebDAVPath(remote string) string {

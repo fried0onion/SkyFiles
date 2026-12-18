@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/ops"
 	"github.com/winfsp/cgofuse/fuse"
@@ -598,7 +599,9 @@ func mountpointMounted(mountpoint string) bool {
 // startFuse mounts fs on mountpoint and waits until the mount is visible (on
 // Linux) or has started serving.
 func startFuse(engine *ops.Engine, scope, sessionID, mountpoint string) (func() error, <-chan struct{}, error) {
+	debuglog.Logf("mount", "fuse start scope=%s target=%s session=%s", scope, mountpoint, sessionID)
 	if err := fuseAvailable(); err != nil {
+		debuglog.Warnf("mount", "fuse unavailable scope=%s target=%s err=%v", scope, mountpoint, err)
 		return nil, nil, err
 	}
 	fs := newFuseFS(engine, scope, sessionID)
@@ -664,6 +667,7 @@ func startFuse(engine *ops.Engine, scope, sessionID, mountpoint string) (func() 
 		}
 	}
 	if !ready {
+		debuglog.Warnf("mount", "fuse mount not ready scope=%s target=%s", scope, mountpoint)
 		_ = host.Unmount()
 		select {
 		case <-done:
@@ -685,5 +689,6 @@ func startFuse(engine *ops.Engine, scope, sessionID, mountpoint string) (func() 
 		})
 		return closeErr
 	}
+	debuglog.Infof("mount", "fuse mounted scope=%s target=%s", scope, mountpoint)
 	return closeFn, done, nil
 }

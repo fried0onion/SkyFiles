@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -133,6 +134,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 	if chunkSize <= 0 {
 		chunkSize = DefaultDownloadChunkSize
 	}
+	debuglog.Logf("transfer", "download start account=%s remote=%s dest=%s chunkSize=%d expectedSize=%d etagPresent=%t", opts.AccountID, remotePath, dest, chunkSize, opts.Size, opts.ETag != "")
 
 	stat, err := prov.Stat(ctx, remotePath)
 	if err != nil {
@@ -146,11 +148,13 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 	}
 	size := stat.Size
 	if opts.Size > 0 && opts.Size != size {
+		debuglog.Warnf("transfer", "download size mismatch remote=%s expected=%d actual=%d", remotePath, opts.Size, size)
 		return nil, fmt.Errorf("%w: expected remote size %d, actual %d", model.ErrConflict, opts.Size, size)
 	}
 	effectiveETag := stat.ETag
 	if opts.ETag != "" {
 		if stat.ETag != "" && stat.ETag != opts.ETag {
+			debuglog.Warnf("transfer", "download etag mismatch remote=%s", remotePath)
 			return nil, fmt.Errorf("%w: remote etag changed for %s", model.ErrConflict, remotePath)
 		}
 		if effectiveETag == "" {
@@ -189,6 +193,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 		valid := journal.validFor(key, opts.AccountID, remotePath, dest)
 		sameVersion := journal.ETag == effectiveETag && journal.Size == size
 		if !valid || !sameVersion || journal.Done < 0 || journal.Done > size {
+			debuglog.Logf("transfer", "download resume discarded remote=%s journalValid=%t sameVersion=%t journalDone=%d journalSize=%d etagChanged=%t", remotePath, valid, sameVersion, journal.Done, journal.Size, journal.ETag != effectiveETag)
 			// Remote changed or journal is not usable: discard partial data so
 			// bytes from different versions are never mixed.
 			_ = os.Remove(journalPath)
@@ -207,6 +212,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 			h = hResume
 			startOffset = journal.Done
 			resumed = startOffset > 0
+			debuglog.Logf("transfer", "download resume remote=%s done=%d size=%d prefixHashValid=true resumed=%t", remotePath, journal.Done, size, resumed)
 			journal.ChunkSize = chunkSize
 			journal.State = "downloading"
 			journal.Error = ""
@@ -215,6 +221,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 				return nil, fmt.Errorf("write download journal: %w", err)
 			}
 		} else {
+			debuglog.Logf("transfer", "download resume prefix invalid remote=%s done=%d size=%d prefixHashValid=false", remotePath, journal.Done, size)
 			_ = os.Remove(journalPath)
 			_ = os.Remove(partPath)
 			journal = nil
@@ -249,6 +256,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 		}
 		startOffset = 0
 		resumed = false
+		debuglog.Logf("transfer", "download fresh start remote=%s size=%d", remotePath, size)
 	}
 
 	partFile, err := os.OpenFile(partPath, os.O_RDWR, 0o600)
@@ -351,6 +359,11 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 
 	verification, verifyErr := m.verifyDownloadChecksums(ctx, prov, remotePath, partPath, size, sha256Hex, md5Hex, sha1Hex, opts)
 	if verifyErr != nil {
+		debuglog.Warnf("transfer", "download verification failed remote=%s err=%v", remotePath, verifyErr)
+	} else {
+		debuglog.Logf("transfer", "download verified remote=%s verification=%s size=%d", remotePath, verification, size)
+	}
+	if verifyErr != nil {
 		if errors.Is(verifyErr, model.ErrIntegrity) {
 			m.markDownloadFailed(journalPath, journal, verifyErr)
 		} else {
@@ -359,6 +372,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 		return nil, verifyErr
 	}
 
+	debuglog.Logf("transfer", "download publishing remote=%s dest=%s bytesFetched=%d resumed=%t", remotePath, dest, bytesFetched, resumed)
 	if err := publishPart(partPath, dest, key); err != nil {
 		m.markDownloadPaused(journalPath, journal, err)
 		return nil, fmt.Errorf("publish download to %s: %w", dest, err)
@@ -367,6 +381,7 @@ func (m *Manager) Download(ctx context.Context, prov providers.Provider, opts Do
 		return nil, fmt.Errorf("remove download journal: %w", err)
 	}
 
+	debuglog.Logf("transfer", "download done remote=%s dest=%s size=%d verified=true verification=%s resumed=%t bytesFetched=%d", remotePath, dest, size, verification, resumed, bytesFetched)
 	return &DownloadResult{
 		Destination:  dest,
 		Size:         size,
@@ -491,6 +506,7 @@ func (m *Manager) readRangeRetry(ctx context.Context, prov providers.Provider, r
 			return data, nil
 		}
 		lastErr = err
+		debuglog.Logf("transfer", "download readRange retry remote=%s offset=%d attempt=%d err=%v", remotePath, offset, attempt+1, err)
 		if !isRetryable(err, ctx) {
 			break
 		}
@@ -565,6 +581,7 @@ func (m *Manager) markDownloadPaused(journalPath string, journal *downloadJourna
 	if journal == nil {
 		return
 	}
+	debuglog.Logf("transfer", "download paused remote=%s done=%d size=%d err=%v", journal.RemotePath, journal.Done, journal.Size, cause)
 	journal.State = "paused"
 	if cause != nil {
 		journal.Error = cause.Error()
@@ -577,6 +594,7 @@ func (m *Manager) markDownloadFailed(journalPath string, journal *downloadJourna
 	if journal == nil {
 		return
 	}
+	debuglog.Warnf("transfer", "download failed remote=%s done=%d size=%d err=%v", journal.RemotePath, journal.Done, journal.Size, cause)
 	journal.State = "failed"
 	if cause != nil {
 		journal.Error = cause.Error()

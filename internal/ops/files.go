@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 )
 
@@ -80,6 +81,7 @@ func (e *Engine) uploadInternal(ctx context.Context, path string, r io.Reader, s
 		return model.RemoteFile{}, statErr
 	}
 
+	debuglog.Logf("ops", "upload start path=%s size=%d overwrite=%t surface=%s session=%s", p, size, overwrite, surface, session)
 	lease, err := e.locks.AcquireWrite(acc.ID, p, surface, session, owner, version)
 	if err != nil {
 		return model.RemoteFile{}, err
@@ -156,9 +158,11 @@ func (e *Engine) uploadInternal(ctx context.Context, path string, r io.Reader, s
 	}
 	newF, err := e.flushLocked(ctx, h)
 	if err != nil {
+		debuglog.Warnf("ops", "upload failed path=%s err=%v", p, err)
 		cleanup()
 		return model.RemoteFile{}, err
 	}
+	debuglog.Logf("ops", "upload done path=%s size=%d handle=%s", p, newF.Size, h.ID)
 	_ = e.locks.Release(h.LeaseID)
 	return newF, nil
 }
@@ -182,7 +186,13 @@ func (e *Engine) Mkdir(ctx context.Context, path, surface, session string) error
 	if err := e.locks.CheckMutation(acc.ID, p, surface, session, false); err != nil {
 		return err
 	}
-	return e.vfs.Mkdir(ctx, p)
+	err = e.vfs.Mkdir(ctx, p)
+	if err != nil {
+		debuglog.Warnf("ops", "mkdir failed path=%s err=%v", p, err)
+	} else {
+		debuglog.Logf("ops", "mkdir path=%s surface=%s session=%s", p, surface, session)
+	}
+	return err
 }
 
 // Delete removes a file or directory recursively if no foreign session holds
@@ -203,8 +213,10 @@ func (e *Engine) Delete(ctx context.Context, path, surface, session string) erro
 		return err
 	}
 	if err := e.vfs.Delete(ctx, p); err != nil {
+		debuglog.Warnf("ops", "delete failed path=%s err=%v", p, err)
 		return err
 	}
+	debuglog.Logf("ops", "delete path=%s surface=%s session=%s", p, surface, session)
 	_ = e.cache.InvalidatePath(acc.ID, p, true)
 	return nil
 }
@@ -246,8 +258,10 @@ func (e *Engine) Move(ctx context.Context, src, dst, surface, session string) er
 			return err
 		}
 		if err := e.vfs.Move(ctx, srcP, dstP); err != nil {
+			debuglog.Warnf("ops", "move failed src=%s dst=%s err=%v", srcP, dstP, err)
 			return err
 		}
+		debuglog.Logf("ops", "move src=%s dst=%s crossAccount=false surface=%s session=%s", srcP, dstP, surface, session)
 		_ = e.cache.InvalidatePath(accSrc.ID, srcP, true)
 		_ = e.cache.InvalidatePath(accSrc.ID, dstP, true)
 		return nil
@@ -277,6 +291,7 @@ func (e *Engine) Move(ctx context.Context, src, dst, surface, session string) er
 	}
 	_ = e.cache.InvalidatePath(accSrc.ID, srcP, true)
 	_ = e.cache.InvalidatePath(accDst.ID, dstP, true)
+	debuglog.Logf("ops", "move src=%s dst=%s crossAccount=true surface=%s session=%s", srcP, dstP, surface, session)
 	return nil
 }
 
@@ -307,8 +322,10 @@ func (e *Engine) Copy(ctx context.Context, src, dst, surface, session string) er
 	}
 	if accSrc.ID == accDst.ID {
 		if err := e.vfs.Copy(ctx, srcP, dstP); err != nil {
+			debuglog.Warnf("ops", "copy failed src=%s dst=%s err=%v", srcP, dstP, err)
 			return err
 		}
+		debuglog.Logf("ops", "copy src=%s dst=%s crossAccount=false surface=%s session=%s", srcP, dstP, surface, session)
 		_ = e.cache.InvalidatePath(accDst.ID, dstP, true)
 		return nil
 	}
@@ -318,8 +335,10 @@ func (e *Engine) Copy(ctx context.Context, src, dst, surface, session string) er
 		return err
 	}
 	if err := e.copyTree(ctx, srcP, dstP, surface, session); err != nil {
+		debuglog.Warnf("ops", "copy failed src=%s dst=%s err=%v", srcP, dstP, err)
 		return err
 	}
+	debuglog.Logf("ops", "copy src=%s dst=%s crossAccount=true surface=%s session=%s", srcP, dstP, surface, session)
 	_ = e.cache.InvalidatePath(accDst.ID, dstP, true)
 	return nil
 }
@@ -439,6 +458,7 @@ func (e *Engine) Download(ctx context.Context, path string, w io.Writer, surface
 		return 0, pathError("download", p, model.ErrNotFile)
 	}
 	version := versionFor(f)
+	debuglog.Logf("ops", "download start path=%s size=%d surface=%s session=%s", p, f.Size, surface, session)
 	lease, err := e.locks.AcquireRead(acc.ID, p, surface, session, "", version)
 	if err != nil {
 		return 0, err
@@ -476,5 +496,6 @@ func (e *Engine) Download(ctx context.Context, path string, w io.Writer, surface
 			break
 		}
 	}
+	debuglog.Logf("ops", "download done path=%s bytes=%d size=%d", p, total, f.Size)
 	return total, nil
 }

@@ -19,6 +19,9 @@ file and cross-links where another document covers the details.
 - **Building, testing or contributing:** read [development.md](development.md)
   and [testing.md](testing.md), then [daemon-api.md](daemon-api.md) if you are
   touching the engine or frontend bridge.
+- **Downloading ready-to-run builds or collecting logs:** read
+  [ci-builds.md](ci-builds.md) for the cross-platform Dev Builds workflow and
+  [debugging.md](debugging.md) for debug builds and verbose logging.
 - **Design or QA review:** read [design.md](design.md) and
   [screenshots.md](screenshots.md).
 - **Understanding playback:** read [media-playback.md](media-playback.md),
@@ -42,6 +45,8 @@ file and cross-links where another document covers the details.
 | [screenshots.md](screenshots.md) | Screenshot gallery with captions and design-render versus live-build notes |
 | [development.md](development.md) | Toolchain, setup, build tags, formatting, testing commands, coding standards and contribution checklists |
 | [testing.md](testing.md) | Test inventory by package, what is covered, how to run it, CI jobs and manual platform matrix |
+| [ci-builds.md](ci-builds.md) | Cross-platform Dev Builds workflow: ready-to-run macOS/Windows/Linux archives, normal and debug variants, download and first-run instructions |
+| [debugging.md](debugging.md) | Debug builds (`skydebug`), verbose logging via `SKYFILES_DEBUG`, log location/rotation, redaction rules and frontend debug logging |
 | [roadmap.md](roadmap.md) | Planned features with phases, priorities and acceptance criteria |
 | [improvements.md](improvements.md) | Honest technical debt and improvement candidates, prioritized by area |
 | [changelog.md](changelog.md) | Keep a Changelog-style history for Unreleased and 0.1.0, including tested versus platform-unverified areas |

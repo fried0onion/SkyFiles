@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -167,6 +168,7 @@ func (m *Manager) UploadStaged(ctx context.Context, prov providers.Provider, sta
 		return nil, fmt.Errorf("%w: staging path is not a regular file: %s", model.ErrNotFile, stagingAbs)
 	}
 
+	debuglog.Logf("upload", "staged upload start account=%s remote=%s staging=%s overwrite=%t expectedETagPresent=%t", opts.AccountID, remotePath, stagingAbs, opts.Overwrite, opts.ExpectedETag != "")
 	sha256Hex, md5Hex, sha1Hex, size, err := ComputeFileChecksums(stagingAbs)
 	if err != nil {
 		return nil, fmt.Errorf("checksum staging file: %w", err)
@@ -232,6 +234,7 @@ func (m *Manager) UploadStaged(ctx context.Context, prov providers.Provider, sta
 		}
 	}
 	hasCheckpoint := existing != nil && len(j.ProviderCheckpoint) > 0
+	debuglog.Logf("upload", "staged upload journal remote=%s size=%d existingJournal=%t checkpointPresent=%t resumed=%t", remotePath, size, existing != nil, hasCheckpoint, j.Resumed)
 
 	// Remote preconditions.
 	rf, statErr := prov.Stat(ctx, remotePath)
@@ -250,14 +253,17 @@ func (m *Manager) UploadStaged(ctx context.Context, prov providers.Provider, sta
 		// is either absent or the pre-existing object we already accepted.
 		allowResume := isResumable && hasCheckpoint
 		if !allowResume {
+			debuglog.Warnf("upload", "staged upload conflict remote=%s resumable=%t checkpointPresent=%t", remotePath, isResumable, hasCheckpoint)
 			return nil, fmt.Errorf("%w: %s", model.ErrAlreadyExists, remotePath)
 		}
+		debuglog.Logf("upload", "staged upload resuming existing remote remote=%s", remotePath)
 	}
 	if opts.Overwrite && opts.ExpectedETag != "" {
 		if !remoteExists {
 			return nil, fmt.Errorf("%w: remote file %s no longer exists", model.ErrConflict, remotePath)
 		}
 		if rf.ETag != opts.ExpectedETag {
+			debuglog.Warnf("upload", "staged upload etag conflict remote=%s", remotePath)
 			return nil, fmt.Errorf("%w: remote etag for %s changed", model.ErrConflict, remotePath)
 		}
 	}
@@ -273,8 +279,10 @@ func (m *Manager) UploadStaged(ctx context.Context, prov providers.Provider, sta
 	}
 
 	if isResumable {
+		debuglog.Logf("upload", "staged upload provider resumable remote=%s checkpointPresent=%t", remotePath, hasCheckpoint)
 		return m.runResumableUpload(ctx, prov, uploader, stagingAbs, opts, j, journalPath, sha256Hex, md5Hex, sha1Hex)
 	}
+	debuglog.Logf("upload", "staged upload provider fallback remote=%s", remotePath)
 	return m.runFallbackUpload(ctx, prov, stagingAbs, opts, j, journalPath, sha256Hex, md5Hex, sha1Hex)
 }
 
@@ -301,6 +309,7 @@ func (m *Manager) runResumableUpload(ctx context.Context, prov providers.Provide
 			j.State = "uploading"
 			j.Error = ""
 			j.UpdatedAt = m.now()
+			debuglog.Logf("upload", "resumable checkpoint saved remote=%s checkpointBytes=%d", j.RemotePath, len(checkpoint))
 			if err := m.writeJSONAtomic(journalPath, j); err != nil {
 				j.ProviderCheckpoint = prevRaw
 				j.State = prevState
@@ -374,6 +383,7 @@ func (m *Manager) runResumableUpload(ctx context.Context, prov providers.Provide
 	if verification == "" {
 		verification = "provider"
 	}
+	debuglog.Logf("upload", "resumable upload done remote=%s size=%d verified=true verification=%s resumed=%t", j.RemotePath, j.Size, verification, res.Resumed)
 	return &UploadResult{
 		File:         file,
 		Size:         j.Size,
@@ -415,6 +425,7 @@ func (m *Manager) runFallbackUpload(ctx context.Context, prov providers.Provider
 			break
 		}
 		lastErr = uploadErr
+		debuglog.Logf("upload", "fallback upload attempt failed remote=%s attempt=%d err=%v", j.RemotePath, attempt+1, uploadErr)
 		if !isRetryable(uploadErr, ctx) || attempt == retryAttempts-1 {
 			break
 		}
@@ -468,6 +479,7 @@ func (m *Manager) runFallbackUpload(ctx context.Context, prov providers.Provider
 			m.markUploadFailed(journalPath, j, ierr)
 			return nil, ierr
 		}
+		debuglog.Logf("upload", "fallback readback verified remote=%s size=%d", j.RemotePath, j.Size)
 	}
 
 	if cp, ok := prov.(providers.ChecksumProvider); ok {
@@ -615,6 +627,7 @@ func (m *Manager) markUploadPaused(journalPath string, j *uploadJournal, cause e
 	if j == nil {
 		return
 	}
+	debuglog.Logf("upload", "staged upload paused remote=%s size=%d err=%v", j.RemotePath, j.Size, cause)
 	j.State = "paused"
 	if cause != nil {
 		j.Error = cause.Error()
@@ -627,6 +640,7 @@ func (m *Manager) markUploadFailed(journalPath string, j *uploadJournal, cause e
 	if j == nil {
 		return
 	}
+	debuglog.Warnf("upload", "staged upload integrity failure remote=%s size=%d err=%v", j.RemotePath, j.Size, cause)
 	j.State = "failed"
 	if cause != nil {
 		j.Error = cause.Error()

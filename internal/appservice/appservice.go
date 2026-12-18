@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/daemon"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 	"github.com/fried0onion/SkyFiles/internal/uninstall"
@@ -173,6 +174,26 @@ func (s *Service) appInfo() map[string]any {
 // session ID where appropriate. Invalid JSON returns an invalid_request
 // envelope rather than an error.
 func (s *Service) Call(method string, argsJSON string) string {
+	if !debuglog.Enabled() {
+		return s.call(method, argsJSON)
+	}
+	started := time.Now()
+	out := s.call(method, argsJSON)
+	var env struct {
+		OK    bool `json:"ok"`
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err == nil && !env.OK && env.Error != nil {
+		debuglog.Warnf("appservice", "call method=%s durationMs=%d code=%s", method, time.Since(started).Milliseconds(), env.Error.Code)
+	} else {
+		debuglog.Logf("appservice", "call method=%s durationMs=%d ok=%t", method, time.Since(started).Milliseconds(), env.OK)
+	}
+	return out
+}
+
+func (s *Service) call(method string, argsJSON string) string {
 	args := bytes.TrimSpace([]byte(argsJSON))
 	if len(args) == 0 {
 		args = []byte("{}")

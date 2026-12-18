@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -747,6 +748,7 @@ func (d *Dropbox) dropboxFinishSession(ctx context.Context, sessionID string, of
 // the caller/user can inspect it.
 func (d *Dropbox) ResumableUpload(ctx context.Context, src io.ReaderAt, opts providers.ResumableUploadOptions) (*providers.ResumableUploadResult, error) {
 	remote := model.NormalizePath(opts.Path)
+	debuglog.Logf("provider", "dropbox resumable start remote=%s size=%d checkpointPresent=%t overwrite=%t", remote, opts.Size, len(opts.Checkpoint) > 0, opts.Overwrite)
 	if remote == "/" {
 		return nil, model.ErrInvalidPath
 	}
@@ -976,6 +978,7 @@ verify:
 		rf.Path = remote
 	}
 	checksum := dropboxChecksum(meta)
+	debuglog.Logf("provider", "dropbox resumable verified remote=%s size=%d resumed=%t offset=%d", remote, opts.Size, resumed, offset)
 	return &providers.ResumableUploadResult{
 		File:         rf,
 		Verified:     true,

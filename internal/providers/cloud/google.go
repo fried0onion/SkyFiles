@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/oauth"
 	"github.com/fried0onion/SkyFiles/internal/providers"
@@ -1027,6 +1028,7 @@ func (g *GoogleDrive) getUploadMeta(ctx context.Context, id string) (googleFile,
 // model.ErrIntegrity is returned and the remote file is preserved.
 func (g *GoogleDrive) ResumableUpload(ctx context.Context, src io.ReaderAt, opts providers.ResumableUploadOptions) (*providers.ResumableUploadResult, error) {
 	remote := model.NormalizePath(opts.Path)
+	debuglog.Logf("provider", "google resumable start remote=%s size=%d checkpointPresent=%t overwrite=%t", remote, opts.Size, len(opts.Checkpoint) > 0, opts.Overwrite)
 	if remote == "/" {
 		return nil, model.ErrInvalidPath
 	}
@@ -1344,6 +1346,7 @@ func (g *GoogleDrive) ResumableUpload(ctx context.Context, src io.ReaderAt, opts
 		Checksum:     checksum,
 		Resumed:      resumed,
 	}
+	debuglog.Logf("provider", "google resumable verified remote=%s size=%d verification=%s resumed=%t", remote, opts.Size, verification, resumed)
 	g.invalidate()
 	return result, nil
 }

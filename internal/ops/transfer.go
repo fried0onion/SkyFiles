@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/transfer"
 )
@@ -52,6 +53,7 @@ func (e *Engine) DownloadToFile(ctx context.Context, path, destination, surface,
 	if err != nil {
 		return nil, err
 	}
+	debuglog.Logf("transfer", "downloadToFile start path=%s destination=%s size=%d surface=%s session=%s", p, destination, info.Size, surfaceOr(surface), sessionOr(session))
 	lease, err := e.locks.AcquireRead(acc.ID, p, surfaceOr(surface), sessionOr(session), "SkyFiles download", versionFor(info))
 	if err != nil {
 		return nil, err
@@ -79,6 +81,7 @@ func (e *Engine) DownloadToFile(ctx context.Context, path, destination, surface,
 		},
 	})
 	if derr != nil {
+		debuglog.Warnf("transfer", "downloadToFile failed path=%s destination=%s err=%v", p, destination, derr)
 		if errors.Is(derr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			e.activity.Cancel(rec.ID)
 		} else {
@@ -87,6 +90,7 @@ func (e *Engine) DownloadToFile(ctx context.Context, path, destination, surface,
 		return nil, pathError("download", p, derr)
 	}
 	e.activity.Complete(rec.ID, res.Verified, res.SHA256, res.Verification, res.Resumed)
+	debuglog.Logf("transfer", "downloadToFile done path=%s destination=%s size=%d verified=%t resumed=%t bytesFetched=%d verification=%s", p, res.Destination, res.Size, res.Verified, res.Resumed, res.BytesFetched, res.Verification)
 	return res, nil
 }
 

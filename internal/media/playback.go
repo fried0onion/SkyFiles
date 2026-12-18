@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -247,6 +248,8 @@ func (s *Service) probePlayback(ctx context.Context, input, extHint string) (*mo
 		"-rw_timeout", probeNetworkTimeoutUS,
 		input,
 	}
+	debuglog.Logf("media", "probe start input=%s", debuglog.Redact(input))
+	probeStarted := time.Now()
 	cmd := exec.CommandContext(runCtx, s.ffprobePath, args...)
 	cmd.Dir = s.layout.Tmp
 	cmd.Env = paths.ChildEnv(s.layout)
@@ -255,6 +258,7 @@ func (s *Service) probePlayback(ctx context.Context, input, extHint string) (*mo
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		debuglog.Warnf("media", "probe failed input=%s durationMs=%d err=%v", debuglog.Redact(input), time.Since(probeStarted).Milliseconds(), err)
 		if runCtx.Err() != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -322,6 +326,7 @@ func (s *Service) probePlayback(ctx context.Context, input, extHint string) (*mo
 	info.Container = simplifyContainer(info.ContainerFormats, parsed.Format.FormatName, extHint, info.VideoCodec)
 
 	info.WebViewCompatible, info.RecommendedEngine, info.Reason = evaluatePlaybackCompatibility(info, parsed.Format.FormatName, extHint)
+	debuglog.Logf("media", "probe done input=%s container=%s videoCodec=%s audioCodec=%s webViewCompatible=%t engine=%s durationSec=%.2f width=%d height=%d durationMs=%d", debuglog.Redact(input), info.Container, info.VideoCodec, info.AudioCodec, info.WebViewCompatible, info.RecommendedEngine, info.DurationSec, info.Width, info.Height, time.Since(probeStarted).Milliseconds())
 	return info, nil
 }
 
@@ -814,6 +819,7 @@ func (s *Service) StartTranscode(ctx context.Context, opts TranscodeOptions) (*e
 		return nil, nil, err
 	}
 	opts.InputURL = input
+	debuglog.Logf("media", "transcode start input=%s startSec=%.2f maxHeight=%d videoKbps=%d audioKbps=%d hw=%s", debuglog.Redact(input), opts.StartSec, opts.MaxHeight, opts.VideoBitrateKbps, opts.AudioBitrateKbps, opts.Hardware)
 	args, err := buildTranscodeArgs(input, opts)
 	if err != nil {
 		return nil, nil, err
@@ -848,8 +854,14 @@ func (s *Service) StartTranscode(ctx context.Context, opts TranscodeOptions) (*e
 		}
 		return nil, nil, fmt.Errorf("ffmpeg transcode: %w", err)
 	}
+	transcodeStarted := time.Now()
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			debuglog.Warnf("media", "transcode process exit input=%s durationMs=%d err=%v", debuglog.Redact(input), time.Since(transcodeStarted).Milliseconds(), waitErr)
+		} else {
+			debuglog.Logf("media", "transcode process exit input=%s durationMs=%d ok=true", debuglog.Redact(input), time.Since(transcodeStarted).Milliseconds())
+		}
 		cleanupTempDir(workDir)
 	}()
 	return cmd, stdout, nil

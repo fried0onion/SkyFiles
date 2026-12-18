@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/fried0onion/SkyFiles/internal/config"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/media"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/oauth"
@@ -126,8 +127,13 @@ func (s *Server) Start() (model.DaemonInfo, error) {
 	if err := paths.Ensure(s.layout); err != nil {
 		return model.DaemonInfo{}, err
 	}
+	// Best-effort debug logging: Init failures fall back to stderr only and
+	// must never prevent the daemon from starting.
+	_ = debuglog.Init(s.layout)
+	debuglog.Infof("daemon", "server starting dataRoot=%s debug=%t", s.layout.Root, debuglog.Enabled())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		debuglog.Warnf("daemon", "server listen failed err=%v", err)
 		return model.DaemonInfo{}, fmt.Errorf("listen: %w", err)
 	}
 	tok, err := randomHex(32)
@@ -167,6 +173,7 @@ func (s *Server) Start() (model.DaemonInfo, error) {
 		_ = ln.Close()
 		return model.DaemonInfo{}, fmt.Errorf("write daemon info: %w", err)
 	}
+	debuglog.Infof("daemon", "server started url=%s pid=%d version=%s", info.URL, info.PID, info.Version)
 	go func() {
 		err := srv.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -188,6 +195,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		return nil
 	}
 	s.stopped = true
+	debuglog.Infof("daemon", "server stopping")
 	srv := s.httpSrv
 	ln := s.listener
 	tok := s.token
@@ -220,7 +228,14 @@ func (s *Server) Stop(ctx context.Context) error {
 			_ = os.Remove(infoPath)
 		}
 	}
-	return errors.Join(errs...)
+	joined := errors.Join(errs...)
+	if joined != nil {
+		debuglog.Warnf("daemon", "server stopped with errors=%v", joined)
+	} else {
+		debuglog.Infof("daemon", "server stopped")
+	}
+	_ = debuglog.Close()
+	return joined
 }
 
 // handleHealth serves the unauthenticated GET /health liveness probe. It
@@ -279,6 +294,7 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
 	wantAuth := "Bearer " + tok
 	if tok == "" || subtle.ConstantTimeCompare([]byte(auth), []byte(wantAuth)) != 1 {
+		debuglog.Warnf("daemon", "auth failure remote=%s", r.RemoteAddr)
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(Response{OK: false, Error: APIErrorf("auth", "unauthorized")})
 		return
@@ -296,11 +312,16 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(Response{OK: false, Error: APIErrorf("invalid_request", "invalid request: %v", err)})
 		return
 	}
+	callStarted := time.Now()
 	result, err := s.dispatch(r.Context(), req.Method, req.Args)
+	durationMs := time.Since(callStarted).Milliseconds()
 	if err != nil {
-		_ = json.NewEncoder(w).Encode(Response{OK: false, Error: apiErrorFrom(err)})
+		apiErr := apiErrorFrom(err)
+		debuglog.Warnf("daemon", "call method=%s durationMs=%d code=%s", req.Method, durationMs, apiErr.Code)
+		_ = json.NewEncoder(w).Encode(Response{OK: false, Error: apiErr})
 		return
 	}
+	debuglog.Logf("daemon", "call method=%s durationMs=%d ok=true", req.Method, durationMs)
 	_ = json.NewEncoder(w).Encode(Response{OK: true, Result: result})
 }
 
@@ -814,6 +835,7 @@ func (s *Server) oauthStart(raw json.RawMessage) (any, error) {
 	s.oauthFlows[of.ID] = of
 	s.oauthMu.Unlock()
 	go s.finishOAuthFlow(of)
+	debuglog.Logf("oauth", "flow started flow=%s provider=%s", of.ID, of.Provider)
 	// Best-effort system browser launch; if it fails the returned URL can be
 	// opened manually by the user.
 	_ = openSystemBrowser(fl.AuthURL)
@@ -828,12 +850,14 @@ func (s *Server) finishOAuthFlow(of *oauthFlow) {
 	defer cancel()
 	tok, err := of.flow.Wait(ctx)
 	if err != nil {
+		debuglog.Warnf("oauth", "flow wait failed flow=%s provider=%s err=%v", of.ID, of.Provider, err)
 		of.mu.Lock()
 		of.err = err
 		of.finished = true
 		of.mu.Unlock()
 		return
 	}
+	debuglog.Logf("oauth", "flow callback received flow=%s provider=%s", of.ID, of.Provider)
 	cfgMap := map[string]string{}
 	creds := map[string]string{}
 	switch of.Provider {
@@ -855,6 +879,7 @@ func (s *Server) finishOAuthFlow(of *oauthFlow) {
 		}
 	}
 	if tok.RefreshToken == "" {
+		debuglog.Warnf("oauth", "flow failed flow=%s provider=%s reason=no_refresh_token", of.ID, of.Provider)
 		of.mu.Lock()
 		of.err = errors.New("provider did not return a refresh token; revoke SkyFiles access and sign in again with consent")
 		of.finished = true
@@ -863,6 +888,7 @@ func (s *Server) finishOAuthFlow(of *oauthFlow) {
 	}
 	creds["refresh_token"] = tok.RefreshToken
 	if err := s.addOAuthAccount(of, cfgMap, creds); err != nil {
+		debuglog.Warnf("oauth", "flow account add failed flow=%s provider=%s err=%v", of.ID, of.Provider, err)
 		of.mu.Lock()
 		of.err = err
 		of.finished = true
@@ -871,7 +897,12 @@ func (s *Server) finishOAuthFlow(of *oauthFlow) {
 	}
 	of.mu.Lock()
 	of.finished = true
+	accountID := ""
+	if of.account != nil {
+		accountID = of.account.ID
+	}
 	of.mu.Unlock()
+	debuglog.Infof("oauth", "flow complete flow=%s provider=%s account=%s", of.ID, of.Provider, accountID)
 }
 
 // addOAuthAccount persists an OAuth account, verifies it with a provider
@@ -929,8 +960,14 @@ func (s *Server) oauthPoll(raw json.RawMessage) (any, error) {
 	delete(s.oauthFlows, of.ID)
 	s.oauthMu.Unlock()
 	if flowErr != nil {
+		debuglog.Warnf("oauth", "poll terminal failure flow=%s err=%v", of.ID, flowErr)
 		return nil, APIErrorf("oauth_failed", "%v", flowErr)
 	}
+	accountID := ""
+	if acc != nil {
+		accountID = acc.ID
+	}
+	debuglog.Logf("oauth", "poll complete flow=%s account=%s", of.ID, accountID)
 	return map[string]any{"status": "complete", "account": acc}, nil
 }
 
@@ -950,6 +987,7 @@ func (s *Server) oauthCancel(raw json.RawMessage) (any, error) {
 	}
 	s.oauthMu.Unlock()
 	if ok {
+		debuglog.Logf("oauth", "flow canceled flow=%s provider=%s", of.ID, of.Provider)
 		of.flow.Close()
 	}
 	return map[string]any{"ok": true}, nil
@@ -970,7 +1008,14 @@ func (s *Server) uploadsCreate(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
-	return s.engine.UploadSessionCreate(ctx, a.Path, a.Size, a.Overwrite, a.SHA256, a.Surface, a.SessionID, a.Owner)
+	debuglog.Logf("upload", "session create path=%s size=%d overwrite=%t sha256Present=%t", a.Path, a.Size, a.Overwrite, a.SHA256 != "")
+	sess, err := s.engine.UploadSessionCreate(ctx, a.Path, a.Size, a.Overwrite, a.SHA256, a.Surface, a.SessionID, a.Owner)
+	if err != nil {
+		debuglog.Warnf("upload", "session create failed path=%s err=%v", a.Path, err)
+		return nil, err
+	}
+	debuglog.Logf("upload", "session created id=%s path=%s received=%d size=%d", sess.ID, a.Path, sess.Received, sess.Size)
+	return sess, nil
 }
 
 // uploadsAppend handles uploads.append, decoding the base64 chunk payload and
@@ -989,7 +1034,13 @@ func (s *Server) uploadsAppend(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, APIErrorf("invalid_request", "data must be base64")
 	}
-	return s.engine.UploadSessionAppend(a.ID, a.Offset, data, a.SHA256)
+	sess, err := s.engine.UploadSessionAppend(a.ID, a.Offset, data, a.SHA256)
+	if err != nil {
+		debuglog.Warnf("upload", "session append failed id=%s offset=%d chunkBytes=%d err=%v", a.ID, a.Offset, len(data), err)
+		return nil, err
+	}
+	debuglog.Logf("upload", "session append id=%s offset=%d chunkBytes=%d received=%d", a.ID, a.Offset, len(data), sess.Received)
+	return sess, nil
 }
 
 // uploadsFinish handles uploads.finish, returning the saved file plus
@@ -1006,8 +1057,10 @@ func (s *Server) uploadsFinish(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	res, file, err := s.engine.UploadSessionFinish(ctx, a.ID, a.Surface, a.SessionID, a.Owner)
 	if err != nil {
+		debuglog.Warnf("upload", "session finish failed id=%s err=%v", a.ID, err)
 		return nil, err
 	}
+	debuglog.Logf("upload", "session finished id=%s size=%d verified=%t verification=%s resumed=%t resumable=%t", a.ID, res.Size, res.Verified, res.Verification, res.Resumed, res.Resumable)
 	return map[string]any{
 		"file":         file,
 		"sha256":       res.SHA256,
@@ -1027,7 +1080,12 @@ func (s *Server) uploadsAbort(raw json.RawMessage) (any, error) {
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true}, s.engine.UploadSessionAbort(a.ID)
+	if err := s.engine.UploadSessionAbort(a.ID); err != nil {
+		debuglog.Warnf("upload", "session abort failed id=%s err=%v", a.ID, err)
+		return nil, err
+	}
+	debuglog.Logf("upload", "session aborted id=%s", a.ID)
+	return map[string]any{"ok": true}, nil
 }
 
 // uploadsUploadLocal handles uploads.uploadLocal, uploading a file already on
@@ -1044,10 +1102,13 @@ func (s *Server) uploadsUploadLocal(ctx context.Context, raw json.RawMessage) (a
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
+	debuglog.Logf("upload", "local path upload start localPath=%s path=%s overwrite=%t", a.LocalPath, a.Path, a.Overwrite)
 	res, file, err := s.engine.UploadLocalPath(ctx, a.LocalPath, a.Path, a.Overwrite, a.Surface, a.SessionID, a.Owner)
 	if err != nil {
+		debuglog.Warnf("upload", "local path upload failed path=%s err=%v", a.Path, err)
 		return nil, err
 	}
+	debuglog.Logf("upload", "local path upload done path=%s size=%d verified=%t resumed=%t resumable=%t", a.Path, res.Size, res.Verified, res.Resumed, res.Resumable)
 	return map[string]any{
 		"file":         file,
 		"sha256":       res.SHA256,
@@ -1071,10 +1132,13 @@ func (s *Server) transfersDownload(ctx context.Context, raw json.RawMessage) (an
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
+	debuglog.Logf("transfer", "download start path=%s destination=%s", a.Path, a.Destination)
 	res, err := s.engine.DownloadToFile(ctx, a.Path, a.Destination, a.Surface, a.SessionID)
 	if err != nil {
+		debuglog.Warnf("transfer", "download failed path=%s err=%v", a.Path, err)
 		return nil, err
 	}
+	debuglog.Logf("transfer", "download done path=%s destination=%s size=%d verified=%t resumed=%t verification=%s", a.Path, res.Destination, res.Size, res.Verified, res.Resumed, res.Verification)
 	return res, nil
 }
 
@@ -1410,6 +1474,7 @@ func (s *Server) mediaInfo(ctx context.Context, raw json.RawMessage) (any, error
 			info.Reason = strings.TrimSpace(info.Reason + " (" + perr.Error() + ")")
 		}
 	}
+	debuglog.Logf("media", "media.info path=%s container=%s videoCodec=%s audioCodec=%s webViewCompatible=%t engine=%s durationSec=%.2f width=%d height=%d", p, info.Container, info.VideoCodec, info.AudioCodec, info.WebViewCompatible, info.RecommendedEngine, info.DurationSec, info.Width, info.Height)
 	return map[string]any{
 		"path":         p,
 		"mediaUrl":     directURL,
@@ -1494,6 +1559,12 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-SkyFiles-Engine", "ffmpeg-in-app")
 	w.Header().Set("X-SkyFiles-Quality", qualityLabel)
+	transcodeStarted := time.Now()
+	var streamedBytes int64
+	defer func() {
+		debuglog.Logf("media", "transcode end path=%s quality=%s startSec=%.2f bytes=%d durationMs=%d", sess.Path, qualityLabel, startSec, streamedBytes, time.Since(transcodeStarted).Milliseconds())
+	}()
+	debuglog.Logf("media", "transcode start path=%s quality=%s startSec=%.2f maxHeight=%d hw=%s", sess.Path, qualityLabel, startSec, maxHeight, hw)
 	if r.Method == http.MethodHead {
 		// Do not spawn ffmpeg for a metadata-only probe request.
 		w.WriteHeader(http.StatusOK)
@@ -1511,6 +1582,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		Hardware:         hw,
 	})
 	if err != nil {
+		debuglog.Warnf("media", "transcode start failed path=%s err=%v", sess.Path, err)
 		http.Error(w, "transcode unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -1521,7 +1593,9 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	for {
 		n, rerr := stdout.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
+			written, werr := w.Write(buf[:n])
+			streamedBytes += int64(written)
+			if werr != nil {
 				return
 			}
 			if flusher != nil {
@@ -1602,9 +1676,16 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mediaMu.Unlock()
 	if !ok {
+		debuglog.Logf("media", "media request expired url=%s method=%s", debuglog.Redact(r.URL.Path), r.Method)
 		http.Error(w, "stream expired", http.StatusNotFound)
 		return
 	}
+	mediaStarted := time.Now()
+	status := http.StatusOK
+	var streamedMedia int64
+	defer func() {
+		debuglog.Logf("media", "media request method=%s url=%s range=%s status=%d bytes=%d durationMs=%d", r.Method, debuglog.Redact(r.URL.Path), r.Header.Get("Range"), status, streamedMedia, time.Since(mediaStarted).Milliseconds())
+	}()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1629,11 +1710,11 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	size := h.Size
 	start, end := int64(0), size-1
-	status := http.StatusOK
 	if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
 		spec := strings.TrimPrefix(rng, "bytes=")
 		parts := strings.SplitN(spec, "-", 2)
 		if len(parts) != 2 {
+			status = http.StatusRequestedRangeNotSatisfiable
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
 			return
@@ -1654,6 +1735,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if start < 0 || start >= size || end < start {
+			status = http.StatusRequestedRangeNotSatisfiable
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 			http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
 			return
@@ -1685,7 +1767,9 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(data) == 0 {
 			return // headers already sent; client sees a truncated stream
 		}
-		if _, err := w.Write(data); err != nil {
+		written, werr := w.Write(data)
+		streamedMedia += int64(written)
+		if werr != nil {
 			return
 		}
 		if flusher != nil {

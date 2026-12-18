@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -101,6 +102,7 @@ func (m *Manager) PutThumbnail(accountID, path, version string, data []byte, ext
 			return "", fmt.Errorf("%w: thumbnail cache budget cannot be satisfied", model.ErrInsufficientStorage)
 		}
 		v := victims[0]
+		debuglog.Logf("cache", "evict thumbnail path=%s size=%d accessCount=%d", v.Path, v.Size, v.AccessCount)
 		_ = os.Remove(m.thumbPath(v.Key, v.Ext))
 		delete(m.thumbs, v.Key)
 		projected -= v.Size

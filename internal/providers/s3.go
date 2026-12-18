@@ -131,7 +131,7 @@ func newS3Provider(account model.Account, secrets map[string]string) (Provider, 
 		prefix:    normalizeS3Prefix(cfg["prefix"]),
 		accessKey: accessKey,
 		secretKey: secretKey,
-		client:    &http.Client{Timeout: 60 * time.Second},
+		client:    &http.Client{Timeout: 60 * time.Second, Transport: DebugWrapTransport(nil)},
 		now:       time.Now,
 	}
 
@@ -200,9 +200,9 @@ func normalizeS3Prefix(raw string) string {
 
 func (p *S3Provider) httpClient() *http.Client {
 	if p.client != nil {
-		return p.client
+		return DebugHTTPClient(p.client)
 	}
-	return http.DefaultClient
+	return DebugHTTPClient(http.DefaultClient)
 }
 
 func (p *S3Provider) keyForRemote(remote string) string {

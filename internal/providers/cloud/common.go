@@ -19,13 +19,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/oauth"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
 
 func newHTTPClient() *http.Client {
-	return &http.Client{Timeout: 90 * time.Second}
+	return &http.Client{Timeout: 90 * time.Second, Transport: providers.DebugWrapTransport(nil)}
 }
 
 // tokenSource refreshes OAuth access tokens from a stored refresh token.
@@ -41,6 +42,8 @@ type tokenSource struct {
 func newTokenSource(cfg oauth.Config, refreshToken string, hc *http.Client) *tokenSource {
 	if hc == nil {
 		hc = newHTTPClient()
+	} else {
+		hc = providers.DebugHTTPClient(hc)
 	}
 	return &tokenSource{cfg: cfg, refreshToken: refreshToken, hc: hc}
 }
@@ -66,10 +69,13 @@ func (t *tokenSource) Token(ctx context.Context) (string, error) {
 	if t.refreshToken == "" {
 		return "", fmt.Errorf("%w: no refresh token configured", model.ErrAuth)
 	}
+	debuglog.Logf("oauth", "token refresh start url=%s", providers.SanitizeURLForLog(t.cfg.TokenURL))
 	tok, err := oauth.Refresh(ctx, t.hc, t.cfg, t.refreshToken)
 	if err != nil {
+		debuglog.Warnf("oauth", "token refresh failed url=%s err=%v", providers.SanitizeURLForLog(t.cfg.TokenURL), err)
 		return "", fmt.Errorf("%w: %v", model.ErrAuth, err)
 	}
+	debuglog.Logf("oauth", "token refresh complete hasRefreshToken=%t expiryPresent=%t", tok.RefreshToken != "", !tok.Expiry.IsZero())
 	t.accessToken = tok.AccessToken
 	t.expiry = tok.Expiry
 	if tok.RefreshToken != "" {

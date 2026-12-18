@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/ops"
 	"golang.org/x/net/webdav"
@@ -52,9 +53,10 @@ func startWebDAV(engine *ops.Engine, scope, sessionID, token string) (location s
 	go func() {
 		defer close(doneCh)
 		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			// Server errors are not logged here to avoid leaking request credentials.
+			debuglog.Warnf("mount", "webdav serve failed scope=%s err=%v", scope, serveErr)
 		}
 	}()
+	debuglog.Logf("mount", "webdav serving scope=%s location=http://%s", scope, ln.Addr().String())
 	loc := "http://" + ln.Addr().String()
 	var once sync.Once
 	closeFn := func() error {
@@ -87,6 +89,7 @@ func basicAuth(user, pass string, next http.Handler) http.Handler {
 		userOK := subtle.ConstantTimeCompare([]byte(u), []byte(user)) == 1
 		passOK := subtle.ConstantTimeCompare([]byte(p), []byte(pass)) == 1
 		if !ok || !userOK || !passOK {
+			debuglog.Warnf("mount", "webdav auth failure method=%s path=%s remote=%s", r.Method, r.URL.Path, r.RemoteAddr)
 			w.Header().Set("WWW-Authenticate", `Basic realm="SkyFiles"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

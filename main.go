@@ -18,6 +18,7 @@ import (
 
 	"github.com/fried0onion/SkyFiles/internal/appservice"
 	"github.com/fried0onion/SkyFiles/internal/daemon"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -37,6 +38,10 @@ func main() {
 	if err := paths.Ensure(layout); err != nil {
 		log.Fatalf("skyfiles: cannot prepare data directory: %v", err)
 	}
+	// Debug logging is best-effort: a failure here falls back to stderr and
+	// must never prevent startup (see internal/debuglog).
+	_ = debuglog.Init(layout)
+	debuglog.Infof("app", "starting dataRoot=%s debug=%t", layout.Root, debuglog.Enabled())
 	// Keep WebKitGTK/WebView caches inside the SkyFiles data root on Linux.
 	// The explicit SKYFILES_HOME protects path resolution in child processes.
 	if runtime.GOOS == "linux" {
@@ -79,6 +84,7 @@ func main() {
 			if err := daemon.Stop(ctx, layout); err != nil {
 				log.Printf("skyfiles: daemon shutdown: %v", err)
 			}
+			_ = debuglog.Close()
 		},
 	})
 

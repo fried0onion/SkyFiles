@@ -18,6 +18,7 @@ import (
 	"github.com/fried0onion/SkyFiles/internal/activity"
 	"github.com/fried0onion/SkyFiles/internal/cache"
 	"github.com/fried0onion/SkyFiles/internal/config"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/locks"
 	"github.com/fried0onion/SkyFiles/internal/media"
 	"github.com/fried0onion/SkyFiles/internal/model"
@@ -77,6 +78,7 @@ func New(store *config.Store) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	debuglog.Logf("ops", "engine created root=%s accounts=%d cacheLimitBytes=%d", layout.Root, len(store.Accounts()), settings.CacheLimitBytes)
 	return &Engine{
 		store:              store,
 		layout:             layout,
@@ -119,6 +121,7 @@ func (e *Engine) Transfers() *transfer.Manager { return e.transfers }
 // Reload drops cached provider instances after account/settings changes and
 // refreshes cache limits from settings.
 func (e *Engine) Reload() {
+	debuglog.Logf("ops", "engine reload accounts=%d", len(e.store.Accounts()))
 	e.vfs.Reload()
 	settings := e.store.Settings()
 	e.cache.SetLimits(cache.Limits{
@@ -158,6 +161,7 @@ func (e *Engine) Close() error {
 			e.mu.Unlock()
 		}
 	}
+	debuglog.Logf("ops", "engine closing handles=%d", len(ids))
 	e.vfs.Close()
 	if err := e.cache.Close(); err != nil {
 		errs = append(errs, err)
@@ -197,7 +201,13 @@ func (e *Engine) CacheStats(ctx context.Context) (model.CacheStats, error) {
 
 // ClearCache clears cached data by kind ("content", "thumbs", "all").
 func (e *Engine) ClearCache(kind string) error {
-	return e.cache.Clear(kind)
+	err := e.cache.Clear(kind)
+	if err != nil {
+		debuglog.Warnf("cache", "clear failed kind=%s err=%v", kind, err)
+	} else {
+		debuglog.Logf("cache", "clear kind=%s", kind)
+	}
+	return err
 }
 
 // RecoverStaging lists dirty staging entries discovered from the cache. Paths

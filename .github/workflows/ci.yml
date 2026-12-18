@@ -44,7 +44,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libx11-dev \
             libgtk-4-dev libwebkitgtk-6.0-dev \
-            libfuse3-dev fuse3
+            libfuse3-dev fuse3 libayatana-appindicator3-dev
 
       - name: Install Wails CLI
         run: |
@@ -54,6 +54,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
 
       - name: Build frontend
         working-directory: frontend

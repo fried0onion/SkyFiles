@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/providers"
 )
@@ -103,8 +104,10 @@ func (e *Engine) Thumbnail(ctx context.Context, path string) (data []byte, mime 
 	version := versionFor(info)
 
 	if cached, ok := e.cache.ThumbnailData(acc.ID, p, version); ok {
+		debuglog.Logf("thumbnail", "cache hit path=%s bytes=%d", p, len(cached))
 		return cached, sniffThumbMime(cached), nil
 	}
+	debuglog.Logf("thumbnail", "cache miss generating path=%s size=%d kind=%s", p, info.Size, info.Kind)
 
 	key := acc.ID + "|" + p + "|" + version
 	e.thumbMu.Lock()
@@ -146,6 +149,7 @@ func (e *Engine) Thumbnail(ctx context.Context, path string) (data []byte, mime 
 					data = converted
 					mime = sniffThumbMime(data)
 					_, _ = e.cache.PutThumbnail(acc.ID, p, version, data, thumbExtFor(mime, data))
+					debuglog.Logf("thumbnail", "generated from provider preview path=%s bytes=%d mime=%s", p, len(data), mime)
 					return data, mime, nil
 				}
 			}
@@ -159,6 +163,7 @@ func (e *Engine) Thumbnail(ctx context.Context, path string) (data []byte, mime 
 	}
 	generated, gerr := e.media.GenerateThumbnailFromRange(ctx, fetch, info.Size, nameExt)
 	if gerr != nil {
+		debuglog.Warnf("thumbnail", "generation failed path=%s err=%v", p, gerr)
 		return nil, "", pathError("thumbnail", p, gerr)
 	}
 	if len(generated) == 0 {
@@ -167,5 +172,6 @@ func (e *Engine) Thumbnail(ctx context.Context, path string) (data []byte, mime 
 	data = generated
 	mime = sniffThumbMime(data)
 	_, _ = e.cache.PutThumbnail(acc.ID, p, version, data, thumbExtFor(mime, data))
+	debuglog.Logf("thumbnail", "generated path=%s bytes=%d mime=%s", p, len(data), mime)
 	return data, mime, nil
 }

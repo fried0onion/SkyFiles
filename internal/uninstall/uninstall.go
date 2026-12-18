@@ -16,6 +16,7 @@ import (
 
 	"github.com/fried0onion/SkyFiles/internal/config"
 	"github.com/fried0onion/SkyFiles/internal/daemon"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/paths"
 )
@@ -227,6 +228,7 @@ func BuildPlan(layout paths.Layout, mode Mode) (*Plan, error) {
 	if len(plan.Staging) > 0 && mode != ModeKeepData {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("%d file(s) have unsaved edits in staging and must be resolved or explicitly discarded before cleanup", len(plan.Staging)))
 	}
+	debuglog.Logf("uninstall", "plan built root=%s mode=%s items=%d staging=%d integration=%d totalBytes=%d reclaimBytes=%d", layout.Root, mode, len(plan.Items), len(plan.Staging), len(plan.Integration), plan.TotalBytes, plan.ReclaimSize)
 	return plan, nil
 }
 
@@ -261,11 +263,14 @@ func removePathWithRetry(path string) error {
 // If pending edits exist in staging and Force is false, nothing is deleted and
 // *DirtyStagingError is returned.
 func Execute(ctx context.Context, layout paths.Layout, mode Mode, force bool) (*Result, error) {
+	debuglog.Logf("uninstall", "execute start root=%s mode=%s force=%t", layout.Root, mode, force)
 	plan, err := BuildPlan(layout, mode)
 	if err != nil {
+		debuglog.Warnf("uninstall", "execute plan failed root=%s mode=%s err=%v", layout.Root, mode, err)
 		return nil, err
 	}
 	if len(plan.Staging) > 0 && mode != ModeKeepData && !force {
+		debuglog.Warnf("uninstall", "execute blocked by dirty staging files=%d mode=%s", len(plan.Staging), mode)
 		return nil, &DirtyStagingError{Files: plan.Staging}
 	}
 	if err := daemon.Stop(ctx, layout); err != nil {
@@ -306,6 +311,7 @@ func Execute(ctx context.Context, layout paths.Layout, mode Mode, force bool) (*
 				continue
 			}
 			if err := removePathWithRetry(item.Path); err != nil {
+				debuglog.Warnf("uninstall", "remove item failed path=%s err=%v", item.Path, err)
 				res.Warnings = append(res.Warnings, fmt.Sprintf("could not remove %s: %v", item.Path, err))
 				continue
 			}
@@ -313,6 +319,7 @@ func Execute(ctx context.Context, layout paths.Layout, mode Mode, force bool) (*
 			res.FreedBytes += item.Bytes
 		}
 	}
+	debuglog.Logf("uninstall", "execute done mode=%s removedRoot=%t removedItems=%d removedIntegration=%d freedBytes=%d warnings=%d", mode, res.RemovedRoot, len(res.RemovedItems), len(res.RemovedIntegration), res.FreedBytes, len(res.Warnings))
 	return res, nil
 }
 

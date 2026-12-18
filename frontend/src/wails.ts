@@ -6,6 +6,7 @@
  * mock remains untouched; `selectApi()` in `api.ts` chooses between them.
  */
 import * as Bridge from '../bindings/github.com/fried0onion/SkyFiles/internal/appservice/service.js';
+import { debugLog, isDebugEnabled, redactForDebug, summarizeArgs } from './lib/debug';
 import {
   ApiError,
   baseName,
@@ -187,22 +188,36 @@ const CODE_MAP: Record<string, string> = {
 };
 
 async function rpc<T>(method: string, args: unknown = {}): Promise<T> {
+  // Debug logging (see lib/debug.ts): method names, argument summaries
+  // (keys/sizes only), error codes, and durations — never argument values,
+  // file contents, credentials, or tokens. Disabled by default.
+  const debug = isDebugEnabled();
+  const started = debug ? performance.now() : 0;
+  const elapsedMs = (): number => Math.round(performance.now() - started);
+  if (debug) debugLog('rpc', `request ${method}`, summarizeArgs(args));
   let raw: string;
   try {
     raw = await Bridge.Call(method, JSON.stringify(args ?? {}));
   } catch (err) {
-    throw new ApiError('internal', err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    if (debug) debugLog('rpc', `bridge error ${method} durationMs=${elapsedMs()}`, redactForDebug(message).slice(0, 200));
+    throw new ApiError('internal', message);
   }
   let env: Envelope<T>;
   try {
     env = JSON.parse(raw) as Envelope<T>;
   } catch {
+    if (debug) debugLog('rpc', `unreadable response ${method} durationMs=${elapsedMs()}`);
     throw new ApiError('internal', 'SkyFiles Engine returned an unreadable response.');
   }
   if (!env.ok) {
     const code = env.error?.code ?? 'internal';
+    if (debug) {
+      debugLog('rpc', `error ${method} code=${code} durationMs=${elapsedMs()}`, redactForDebug(env.error?.message ?? '').slice(0, 200));
+    }
     throw new ApiError(CODE_MAP[code] ?? code, env.error?.message ?? 'SkyFiles Engine request failed.');
   }
+  if (debug) debugLog('rpc', `ok ${method} durationMs=${elapsedMs()}`);
   return env.result as T;
 }
 
@@ -231,6 +246,14 @@ function applySnapshot(boot: GoBootstrap): void {
   if (boot.sessionId) sessionId = boot.sessionId;
   if (boot.platform) platform = boot.platform;
   booted = true;
+  // Counts only — account records and mount records can carry tokens.
+  debugLog(
+    'bootstrap',
+    `snapshot accounts=${accounts.length} specs=${providerSpecs.length} mounts=${boot.mounts?.length ?? 0} ` +
+      `favorites=${favorites.length} pinned=${pinned.size} ` +
+      `cacheEntries=${boot.cache.contentEntryCount} pinnedCount=${boot.cache.pinnedCount} ` +
+      `thumbnails=${boot.cache.thumbnailCount} cacheBytes=${boot.cache.totalBytes}`,
+  );
 }
 
 async function refreshSnapshot(): Promise<void> {
@@ -457,6 +480,15 @@ async function enrichOne(file: RemoteFile): Promise<RemoteFile> {
       if (media.mediaUrl) out.mediaUrl = media.mediaUrl;
       if (media.transcodeUrl) out.transcodeUrl = media.transcodeUrl;
       if (media.playback) out.playback = media.playback;
+      // Probe summary only — playback URLs carry ephemeral tokens.
+      debugLog(
+        'media',
+        `media.info path=${unified} hasMediaUrl=${Boolean(media.mediaUrl)} hasTranscodeUrl=${Boolean(media.transcodeUrl)} ` +
+          `container=${media.playback?.container ?? ''} videoCodec=${media.playback?.videoCodec ?? ''} ` +
+          `audioCodec=${media.playback?.audioCodec ?? ''} webViewCompatible=${media.playback?.webViewCompatible ?? ''} ` +
+          `engine=${media.playback?.recommendedEngine ?? media.engine ?? ''} durationSec=${media.playback?.durationSec ?? ''} ` +
+          `${media.playback?.width ?? ''}x${media.playback?.height ?? ''}`,
+      );
     } catch {
       /* Player modal will offer its in-app error/retry state if no stream is available. */
     }
@@ -804,6 +836,7 @@ export function createWailsApi(): SkyApi {
             owner: 'SkyFiles UI',
           });
         }
+        debugLog('upload', `session ready id=${sess.id} received=${sess.received ?? 0} size=${fileObj.size} name=${name}`);
         let offset = Math.max(0, Math.min(sess.received ?? 0, fileObj.size));
         let resyncs = 0;
         while (offset < fileObj.size) {
@@ -822,6 +855,7 @@ export function createWailsApi(): SkyApi {
                 sha256: chunkSha,
               });
               offset = next.received ?? end;
+              debugLog('upload', `chunk ack id=${sess.id} offset=${offset}/${fileObj.size}`);
               acked = true;
             } catch (err) {
               lastErr = err;
@@ -834,6 +868,7 @@ export function createWailsApi(): SkyApi {
                 const current = list.find((s) => s.id === sess.id);
                 if (current) {
                   offset = Math.max(0, Math.min(current.received, fileObj.size));
+                  debugLog('upload', `offset resync id=${sess.id} offset=${offset}/${fileObj.size}`);
                   acked = true;
                   break;
                 }
@@ -854,6 +889,7 @@ export function createWailsApi(): SkyApi {
           verification?: string;
           resumed?: boolean;
         }>('uploads.finish', { id: sess.id, surface: 'ui', sessionId, owner: 'SkyFiles UI' });
+        debugLog('upload', `session finished id=${sess.id} verified=${fin.verified} resumed=${fin.resumed ?? false} verification=${fin.verification ?? ''}`);
         created.push(fromGo(fin.file, acc));
       }
       return enrichAll(created);

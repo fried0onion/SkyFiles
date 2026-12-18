@@ -15,6 +15,7 @@ import (
 
 	"github.com/fried0onion/SkyFiles/internal/config"
 	"github.com/fried0onion/SkyFiles/internal/daemon"
+	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/mount"
 	"github.com/fried0onion/SkyFiles/internal/ops"
@@ -190,6 +191,11 @@ func runServe(_ []string, stdout, stderr io.Writer) error {
 	if err := paths.Ensure(layout); err != nil {
 		return fmt.Errorf("prepare data directory: %w", err)
 	}
+	// Best-effort debug logging: Init failures fall back to stderr and must
+	// never abort startup. Server.Stop also closes the log on shutdown.
+	_ = debuglog.Init(layout)
+	defer func() { _ = debuglog.Close() }()
+	debuglog.Infof("app", "skyfilesd serve starting dataRoot=%s debug=%t", layout.Root, debuglog.Enabled())
 	if _, info, err := daemon.Discover(layout); err == nil {
 		fmt.Fprintf(stdout, "skyfilesd already running at %s\n", info.URL)
 		return nil
