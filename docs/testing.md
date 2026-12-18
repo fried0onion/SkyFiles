@@ -2,7 +2,7 @@
 
 SkyFiles is verified in layers:
 
-- **Go unit/E2E tests** (`internal/**`, 179 `Test*` functions across 17
+- **Go unit/E2E tests** (`internal/**`, 180 `Test*` functions across 17
   packages in 31 `*_test.go` files at the time of writing) cover the engine,
   providers, daemon, mounts, media, transfers, OAuth, uninstall and the
   appservice bridge. They avoid live network providers: cloud/WebDAV/S3
@@ -115,7 +115,7 @@ instead of changing the committed dependency set by accident.
 
 ## 2. Go test inventory by package
 
-Counts below reflect the current tree (179 `Test*` functions across 17
+Counts below reflect the current tree (180 `Test*` functions across 17
 packages, including the `skyfuse`-tagged FUSE integration test that is
 excluded from untagged builds). `internal/transfer/transfer_test.go`
 contributes shared fakes/helpers only and contains no `Test*` functions;
@@ -315,7 +315,7 @@ require manual or future CI testing:
 ## Appendix: per-file Go test counts
 
 Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (31 files,
-179 functions; untagged run excludes the one `skyfuse`-tagged FUSE test):
+180 functions; untagged run excludes the one `skyfuse`-tagged FUSE test):
 
 | File | `Test*` functions |
 | --- | --- |
@@ -329,7 +329,7 @@ Counted with `grep -c '^func Test'` over `internal/**/*_test.go` (31 files,
 | `internal/debuglog/debuglog_test.go` | 14 |
 | `internal/locks/locks_test.go` | 10 |
 | `internal/media/media_test.go` | 4 |
-| `internal/media/playback_test.go` | 6 |
+| `internal/media/playback_test.go` | 7 |
 | `internal/mount/mount_test.go` | 4 |
 | `internal/mount/fuse_mount_test.go` (`skyfuse` tag) | 1 |
 | `internal/oauth/oauth_test.go` | 3 |

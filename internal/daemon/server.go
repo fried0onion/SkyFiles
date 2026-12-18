@@ -59,6 +59,8 @@ type Server struct {
 	listener net.Listener
 	httpSrv  *http.Server
 	stopped  bool
+	done     chan struct{}
+	doneOnce sync.Once
 
 	mediaMu     sync.Mutex
 	mediaTokens map[string]*mediaSession
@@ -105,11 +107,20 @@ func NewServer(engine *ops.Engine, mounts MountManager, layout paths.Layout) *Se
 		layout:      layout,
 		mediaTokens: map[string]*mediaSession{},
 		oauthFlows:  map[string]*oauthFlow{},
+		done:        make(chan struct{}),
 	}
 }
 
 // Info returns the daemon connection info. Only valid after Start.
 func (s *Server) Info() model.DaemonInfo { return s.info }
+
+// Done returns a channel closed when Stop completes (including via the
+// daemon.shutdown RPC). Process hosts (skyfilesd serve) select on it so a
+// remote shutdown also exits the process instead of leaving a stopped,
+// unreachable daemon holding its log file and mounts.
+func (s *Server) Done() <-chan struct{} { return s.done }
+
+func (s *Server) closeDone() { s.doneOnce.Do(func() { close(s.done) }) }
 
 func randomHex(n int) (string, error) {
 	b := make([]byte, n)
@@ -189,6 +200,7 @@ func (s *Server) Start() (model.DaemonInfo, error) {
 // Close flushes dirty handles and keeps failed staging for recovery. Stop is
 // idempotent and joins all shutdown errors.
 func (s *Server) Stop(ctx context.Context) error {
+	defer s.closeDone()
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()

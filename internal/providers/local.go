@@ -506,9 +506,12 @@ func (p *LocalProvider) Search(ctx context.Context, remote, query string, limit 
 		if strings.Contains(strings.ToLower(d.Name()), q) {
 			info, err := d.Info()
 			if err == nil {
-				rel, rerr := filepath.Rel(p.root, path)
-				if rerr == nil {
-					out = append(out, fileFromInfo("/"+filepath.ToSlash(rel), info))
+				// Rel against the resolved search base (not p.root): base
+				// is symlink-evaluated while p.root may use a symlinked
+				// or short-name form (/var vs /private/var, RUNNER~1 vs
+				// runneradmin), which would otherwise leak `../..` paths.
+				if rel, rerr := filepath.Rel(base, path); rerr == nil {
+					out = append(out, fileFromInfo(model.JoinRemote(remote, filepath.ToSlash(rel)), info))
 				}
 			}
 			if len(out) >= limit {

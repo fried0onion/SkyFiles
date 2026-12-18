@@ -37,6 +37,13 @@ Semantic Versioning. Author/maintainer: fried0onion.
   against pinned SHA-256 hashes, and bundled ffmpeg downloads verified
   against publisher checksums (johnvansickle `.md5`, BtbN
   `checksums.sha256`).
+- CI green-up: the Linux CI job now generates TypeScript Wails bindings
+  (`wails3 generate bindings -ts`) before the standalone frontend build;
+  the local provider's search no longer leaks evaluated temp paths on
+  macOS/Windows; media local-path validation canonicalizes symlinked data
+  roots (`/var` -> `/private/var`); `skyfilesd serve` now exits the process
+  on `daemon.shutdown` instead of lingering as a stopped daemon; thumbnail
+  assertions in the daemon E2E test skip when ffmpeg is unavailable.
 - Frontend: the MPV option is now labelled "MPV (not yet available)" instead
   of implying a bundled engine, and browser mock mode shows a clear
   "Demo mode" banner.

@@ -554,3 +554,37 @@ func TestHardwareEncodersListsH264(t *testing.T) {
 		t.Fatalf("HardwareEncoders cache was mutated: %v", again)
 	}
 }
+
+// TestTranscodeArgsThroughSymlinkedRoot reproduces the macOS failure where
+// the data root sits under a symlinked temp dir (/var -> /private/var):
+// both the root and the input file are addressed through the symlink, and
+// validation must compare canonical forms instead of rejecting the file
+// as "outside the SkyFiles data root".
+func TestTranscodeArgsThroughSymlinkedRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	linkParent := t.TempDir()
+	linkRoot := filepath.Join(linkParent, "linkroot")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	layout := paths.New(linkRoot)
+	if err := paths.Ensure(layout); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(layout)
+	localPath := filepath.Join(linkRoot, "clip.mkv")
+	if err := os.WriteFile(localPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TranscodeArgs(TranscodeOptions{InputURL: localPath}); err != nil {
+		t.Fatalf("TranscodeArgs through symlinked root: %v", err)
+	}
+	// A sibling outside the real root must still be rejected.
+	outside := filepath.Join(linkParent, "outside.mkv")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TranscodeArgs(TranscodeOptions{InputURL: outside}); err == nil {
+		t.Fatal("TranscodeArgs outside the data root must fail")
+	}
+}

@@ -59,6 +59,12 @@ jobs:
         working-directory: frontend
         run: npm test
 
+      # frontend/src/wails.ts imports the generated Wails bindings, which
+      # are gitignored; generate them explicitly or `tsc` in the next step
+      # fails with TS2307 on a clean checkout.
+      - name: Generate Wails bindings
+        run: wails3 generate bindings -ts
+
       - name: Build frontend
         working-directory: frontend
         run: npm run build
