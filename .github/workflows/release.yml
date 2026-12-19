@@ -1056,14 +1056,16 @@ jobs:
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          # Only the platform installers are attached to the release.
-          # Debug archives, headless daemon bundles, SBOM, checksums, and
-          # latest.json are still produced as workflow artifacts, but they
-          # deliberately do not clutter the release page.
+          # Only the platform installers and the portable debug archives
+          # are attached to the release. Headless daemon bundles, SBOM,
+          # checksums, and latest.json are still produced as workflow
+          # artifacts, but they deliberately do not clutter the release page.
           files: |
             dist/*.deb
             dist/*.AppImage
             dist/*-setup.exe
             dist/*.dmg
+            dist/*-debug.zip
+            dist/*-debug.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
