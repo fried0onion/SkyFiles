@@ -220,6 +220,16 @@ func runServe(_ []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "skyfilesd listening on %s (pid %d)\n", info.URL, info.PID)
 
+	// Mounted by default: restore saved mount configurations (or create
+	// the unified "All clouds" mount on a fresh install) without making
+	// the user mount anything by hand. Runs after listening so a slow
+	// FUSE start never delays the daemon socket.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		mm.EnsureDefaultMounts(ctx)
+	}()
+
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigc)

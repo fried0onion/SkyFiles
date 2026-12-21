@@ -68,7 +68,6 @@ export function RecentView() {
           <EmptyState
             art="clock"
             title="No recent activity"
-            body="Open, preview, edit or download a file and it will appear here, grouped by day, so you can jump back from any cloud."
           >
             <button type="button" className="btn btn-primary" onClick={() => navigate({ view: 'files', accountId: null, path: '/' })}>
               <Clock3 size={15} /> Browse files
@@ -132,9 +131,6 @@ export function RecentView() {
 
       <div className="files-foot">
         <span>{pluralize(recent.length, 'recent item')}</span>
-        <span className="foot-note">
-          <History size={12} /> Recent history is stored only on this computer
-        </span>
       </div>
     </div>
   );

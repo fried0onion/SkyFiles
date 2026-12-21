@@ -1,19 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowUpDown,
   Blend,
-  Check,
+  ChevronDown,
   Clock3,
+  Copy,
+  Ellipsis,
   Files,
+  FolderOpen,
   HardDrive,
-  HardDriveDownload,
-  Loader2,
   Monitor,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings2,
   Star,
   Sun,
+  Trash2,
+  Unplug,
 } from 'lucide-react';
 import type { Skin, ThemeMode, ViewName } from '../api';
 import { cx } from '../lib/cx';
@@ -28,6 +33,7 @@ const NAV_ITEMS: { view: ViewName; label: string; icon: typeof Files }[] = [
   { view: 'favorites', label: 'Favorites', icon: Star },
   { view: 'recent', label: 'Recent', icon: Clock3 },
   { view: 'mounts', label: 'Mounts', icon: HardDrive },
+  { view: 'transfers', label: 'Transfers', icon: ArrowUpDown },
 ];
 
 const SKINS: Skin[] = ['macos', 'windows', 'linux'];
@@ -43,39 +49,59 @@ export function Sidebar() {
     accounts,
     providers,
     mounts,
+    mountConfigs,
     stats,
     devTools,
     skin,
     themeMode,
     transparencyOn,
-    inspectorOpen,
-    inspectorTab,
     transferSummary,
     navigate,
     goToAccount,
     openModal,
-    mountAll,
-    openTransfersPanel,
+    copyText,
+    sidebarCollapsed,
+    toggleSidebar,
     previewSkin,
     setTheme,
     toggleTransparency,
   } = useApp();
-  const [mountingAll, setMountingAll] = useState(false);
-
-  const allMounted = mounts.some((m) => m.scope === 'all');
   const providerName = (id: string): string => providers.find((p) => p.id === id)?.name ?? id;
   const providerColor = (id: string): string => providers.find((p) => p.id === id)?.color ?? '#0EA5E9';
   const mountedAccounts = new Set(mounts.filter((m) => m.scope !== 'all').map((m) => m.scope));
+  const isAccountMounted = (id: string): boolean => mountedAccounts.has(id);
+  // Mounted clouds first (colour, clickable); unmounted sink to the bottom.
+  const orderedAccounts = [
+    ...accounts.filter((a) => isAccountMounted(a.id)),
+    ...accounts.filter((a) => !isAccountMounted(a.id)),
+  ];
 
-  const handleMountAll = async () => {
-    if (mountingAll) return;
-    setMountingAll(true);
-    try {
-      await mountAll();
-    } finally {
-      setMountingAll(false);
-    }
+  // Footer cache/preview section collapse (Settings row stays visible).
+  const [footerCollapsed, setFooterCollapsed] = useState(false);
+
+  /* Per-cloud "⋯" menu (also right-click on a cloud row). */
+  const [cloudMenu, setCloudMenu] = useState<{ accountId: string; x: number; y: number } | null>(null);
+  const openCloudMenu = (accountId: string, x: number, y: number) => {
+    const w = 208;
+    const h = 184;
+    setCloudMenu({
+      accountId,
+      x: Math.max(8, Math.min(x, window.innerWidth - w - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - h - 8)),
+    });
   };
+  useEffect(() => {
+    if (!cloudMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCloudMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cloudMenu]);
+  const menuAccount = cloudMenu ? (accounts.find((a) => a.id === cloudMenu.accountId) ?? null) : null;
+  const menuMount = menuAccount ? mounts.find((m) => m.scope === menuAccount.id) : undefined;
+  const menuConfig = menuAccount ? mountConfigs.find((c) => c.scope === menuAccount.id) : undefined;
+  const menuMounted = menuAccount ? isAccountMounted(menuAccount.id) : false;
 
   const limit = stats?.cacheLimitBytes || 1;
   const total = stats?.totalBytes ?? 0;
@@ -87,8 +113,17 @@ export function Sidebar() {
         <LogoMark size={29} />
         <div className="brand-text">
           <span className="brand-name">SkyFiles</span>
-          <span className="brand-tag">Every cloud, one sky.</span>
         </div>
+        <button
+          type="button"
+          className="icon-btn icon-btn--xs sidebar-collapse-btn"
+          aria-pressed={sidebarCollapsed}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar to icons'}
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar to icons'}
+          onClick={toggleSidebar}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+        </button>
       </div>
 
       <div className="sidebar-scroll">
@@ -102,6 +137,7 @@ export function Sidebar() {
                 type="button"
                 className={cx('nav-item', active && 'is-active')}
                 aria-current={active ? 'page' : undefined}
+                title={sidebarCollapsed ? item.label : undefined}
                 onClick={() => navigate({ view: item.view, accountId: null, path: '/' })}
               >
                 <Icon size={16.5} strokeWidth={1.9} className="nav-icon" />
@@ -109,32 +145,14 @@ export function Sidebar() {
                 {item.view === 'mounts' && mounts.length > 0 ? (
                   <span className="nav-count">{mounts.length}</span>
                 ) : null}
+                {item.view === 'transfers' && transferSummary && transferSummary.activeCount > 0 ? (
+                  <span className="nav-count nav-count--live" title={`${transferSummary.activeCount} active`}>
+                    {transferSummary.activeCount}
+                  </span>
+                ) : null}
               </button>
             );
           })}
-          <button
-            type="button"
-            className={cx(
-              'nav-item',
-              'nav-item--transfers',
-              inspectorOpen && inspectorTab === 'transfers' && 'is-panel-open',
-            )}
-            aria-pressed={inspectorOpen && inspectorTab === 'transfers'}
-            title={
-              transferSummary && transferSummary.activeCount > 0
-                ? `Open Transfers panel · ${transferSummary.activeCount} active, ${transferSummary.historyCount} in history`
-                : 'Open Transfers panel'
-            }
-            onClick={openTransfersPanel}
-          >
-            <ArrowUpDown size={16.5} strokeWidth={1.9} className="nav-icon" />
-            <span className="nav-label">Transfers</span>
-            {transferSummary && transferSummary.activeCount > 0 ? (
-              <span className="nav-count nav-count--live" title={`${transferSummary.activeCount} active`}>
-                {transferSummary.activeCount}
-              </span>
-            ) : null}
-          </button>
         </nav>
 
         <div className="section-head">
@@ -154,64 +172,64 @@ export function Sidebar() {
           {accounts.length === 0 ? (
             <p className="cloud-empty">No clouds connected yet.</p>
           ) : (
-            accounts.map((acc) => {
+            orderedAccounts.map((acc) => {
               const active = loc.view === 'files' && loc.accountId === acc.id;
-              const mounted = mountedAccounts.has(acc.id);
+              const mounted = isAccountMounted(acc.id);
               return (
-                <button
+                <div
                   key={acc.id}
-                  type="button"
                   role="listitem"
-                  className={cx('cloud-row', active && 'is-active')}
-                  title={`${acc.name} · ${providerName(acc.provider)}${mounted ? ' · mounted' : ''}`}
-                  onClick={() => goToAccount(acc.id)}
+                  className={cx('cloud-row', active && 'is-active', !mounted && 'is-unmounted')}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openCloudMenu(acc.id, e.clientX, e.clientY);
+                  }}
                 >
-                  <span
-                    className="cloud-dot"
-                    style={{ background: `color-mix(in srgb, ${providerColor(acc.provider)} 16%, var(--card-solid))` }}
+                  <button
+                    type="button"
+                    className="cloud-main"
+                    disabled={!mounted}
+                    title={
+                      mounted
+                        ? `${acc.name} · ${providerName(acc.provider)} · mounted`
+                        : `${acc.name} · ${providerName(acc.provider)} · unmounted — mount it from the Mounts page`
+                    }
+                    onClick={() => goToAccount(acc.id)}
                   >
-                    <ProviderGlyph provider={acc.provider} size={15} />
-                  </span>
-                  <span className="cloud-name">{acc.name}</span>
-                  {mounted ? (
-                    <span className="mount-chip">
-                      <HardDrive size={9.5} strokeWidth={2.2} />
-                      Mounted
+                    <span
+                      className="cloud-dot"
+                      style={{ background: `color-mix(in srgb, ${providerColor(acc.provider)} 16%, var(--card-solid))` }}
+                    >
+                      <ProviderGlyph provider={acc.provider} size={15} />
                     </span>
-                  ) : null}
-                </button>
+                    <span className="cloud-name">{acc.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={cx('icon-btn icon-btn--xs cloud-more', cloudMenu?.accountId === acc.id && 'is-on')}
+                    title={`More actions for ${acc.name}`}
+                    aria-label={`More actions for ${acc.name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={cloudMenu?.accountId === acc.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const r = e.currentTarget.getBoundingClientRect();
+                      openCloudMenu(acc.id, r.right - 208, r.bottom + 6);
+                    }}
+                  >
+                    <Ellipsis size={15} />
+                  </button>
+                </div>
               );
             })
           )}
         </div>
 
-        <button type="button" className="add-cloud-btn" onClick={() => openModal({ type: 'addCloud' })}>
+        <button type="button" className="add-cloud-btn" title="Add cloud" onClick={() => openModal({ type: 'addCloud' })}>
           <Plus size={15} strokeWidth={2} />
           <span>Add cloud</span>
         </button>
 
-        <button
-          type="button"
-          className={cx('mount-all-btn', allMounted && 'is-mounted')}
-          onClick={handleMountAll}
-          disabled={mountingAll || accounts.length === 0}
-          title={
-            accounts.length === 0
-              ? 'Add a cloud before mounting'
-              : allMounted
-                ? 'All clouds is mounted — open Mounts'
-                : 'Expose every cloud as one local drive'
-          }
-        >
-          {mountingAll ? (
-            <Loader2 size={15} className="spin" />
-          ) : allMounted ? (
-            <Check size={15} strokeWidth={2.3} />
-          ) : (
-            <HardDriveDownload size={15.5} strokeWidth={1.9} />
-          )}
-          <span>{allMounted ? 'All clouds mounted' : 'Mount all'}</span>
-        </button>
       </div>
 
       <div className="sidebar-footer">
@@ -219,12 +237,15 @@ export function Sidebar() {
           type="button"
           className={cx('nav-item nav-item--settings', loc.view === 'settings' && 'is-active')}
           aria-current={loc.view === 'settings' ? 'page' : undefined}
+          title={sidebarCollapsed ? 'Settings' : undefined}
           onClick={() => navigate({ view: 'settings', accountId: null, path: '/' })}
         >
           <Settings2 size={16.5} strokeWidth={1.9} className="nav-icon" />
           <span className="nav-label">Settings</span>
         </button>
 
+        <div className={cx('sidebar-footer-extra', footerCollapsed && 'is-collapsed')}>
+          <div className="sidebar-footer-extra-inner">
         <button
           type="button"
           className="cache-mini"
@@ -233,7 +254,7 @@ export function Sidebar() {
         >
           <div className="cache-mini-top">
             <span className="cache-mini-title">
-              <HardDrive size={12.5} strokeWidth={2} /> Local cache
+              <HardDrive size={12.5} strokeWidth={2} /> <span>Local cache</span>
             </span>
             <span className="cache-mini-val">
               {formatBytes(total)} <span className="cache-mini-of">of {formatBytes(stats?.cacheLimitBytes ?? 0)}</span>
@@ -298,7 +319,100 @@ export function Sidebar() {
             </div>
           </div>
         ) : null}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={cx('icon-btn icon-btn--xs sidebar-section-toggle', footerCollapsed && 'is-collapsed')}
+          aria-expanded={!footerCollapsed}
+          title={footerCollapsed ? 'Show cache & preview section' : 'Collapse cache & preview section'}
+          aria-label={footerCollapsed ? 'Show cache and preview section' : 'Collapse cache and preview section'}
+          onClick={() => setFooterCollapsed((v) => !v)}
+        >
+          <ChevronDown size={16} />
+        </button>
       </div>
+
+      {cloudMenu && menuAccount ? (
+        <>
+          <div
+            className="cloud-menu-backdrop"
+            onMouseDown={() => setCloudMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCloudMenu(null);
+            }}
+          />
+          <div className="menu cloud-menu" role="menu" aria-label={`Actions for ${menuAccount.name}`} style={{ left: cloudMenu.x, top: cloudMenu.y }}>
+            <div className="menu-label" title={menuAccount.name}>{menuAccount.name}</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={!menuMounted}
+              title={menuMounted ? undefined : 'Unmounted — mount it from the Mounts page'}
+              onClick={() => {
+                setCloudMenu(null);
+                goToAccount(menuAccount.id);
+              }}
+            >
+              <span className="menu-item-icon"><FolderOpen size={14.5} /></span>
+              <span className="menu-item-label">Open cloud</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={!menuMount}
+              title={menuMount ? 'Unmount this cloud (its mount configuration is kept)' : 'Not mounted'}
+              onClick={() => {
+                if (!menuMount) return;
+                const mount = menuMount;
+                setCloudMenu(null);
+                openModal({ type: 'unmountMount', mount });
+              }}
+            >
+              <span className="menu-item-icon"><Unplug size={14.5} /></span>
+              <span className="menu-item-label">Unmount</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item is-danger"
+              disabled={Boolean(menuMount) || !menuConfig}
+              title={
+                menuMount
+                  ? 'Unmount first, then delete the mount configuration'
+                  : !menuConfig
+                    ? 'No saved mount configuration for this cloud'
+                    : 'Delete the saved mount configuration from this computer (cloud files are not touched)'
+              }
+              onClick={() => {
+                if (!menuConfig) return;
+                const config = menuConfig;
+                setCloudMenu(null);
+                openModal({ type: 'deleteMountConfig', config });
+              }}
+            >
+              <span className="menu-item-icon"><Trash2 size={14.5} /></span>
+              <span className="menu-item-label">Delete mount…</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => {
+                const name = menuAccount.name;
+                setCloudMenu(null);
+                void copyText(`/${name}`, 'Path');
+              }}
+            >
+              <span className="menu-item-icon"><Copy size={14.5} /></span>
+              <span className="menu-item-label">Copy path</span>
+            </button>
+          </div>
+        </>
+      ) : null}
     </aside>
   );
 }

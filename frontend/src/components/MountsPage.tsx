@@ -1,147 +1,167 @@
-import { Copy, ExternalLink, FolderOpen, Globe, HardDrive, HardDriveDownload, Info, Plus, Terminal, Unplug } from 'lucide-react';
-import type { MountRecord } from '../api';
+import {
+  Copy,
+  Globe,
+  HardDrive,
+  HardDriveDownload,
+  Info,
+  Pencil,
+  Plus,
+  Trash2,
+  Unplug,
+} from 'lucide-react';
+import type { MountConfig, MountRecord } from '../api';
 import { cx } from '../lib/cx';
-import { elapsedSince, pluralize } from '../lib/format';
+import { pluralize } from '../lib/format';
 import { useApp } from '../state/store';
 import { EmptyState } from './EmptyState';
 import { ProviderGlyph } from './ProviderGlyph';
 
-function MountCard({ mount }: { mount: MountRecord }) {
-  const { accounts, providers, navigate, copyText, unmountMount, pushToast } = useApp();
-  const isAll = mount.scope === 'all';
-  const account = accounts.find((a) => a.id === mount.scope) ?? null;
-  const spec = providers.find((p) => p.id === account?.provider);
-  const isFuse = mount.mode === 'fuse';
-  const stackAccounts = isAll ? accounts.slice(0, 3) : [];
-  const locLabel = isFuse ? 'Mount path' : 'WebDAV URL';
-  const started = elapsedSince(mount.startedAt);
+interface MountEntry {
+  key: string;
+  scope: string;
+  scopeName: string;
+  live?: MountRecord;
+  config?: MountConfig;
+}
 
-  const handleOpen = () => {
-    if (isFuse) {
-      pushToast('info', 'Opening in file manager', `Revealing “${mount.location}”. (Demo — no real drive is attached in the browser.)`);
-    } else {
-      pushToast('info', 'Opening in browser', `${mount.location} is served by SkyFiles Engine on this computer while the mount is active.`);
-    }
-  };
+function MountRow({ entry }: { entry: MountEntry }) {
+  const { accounts, providers, navigate, copyText, openModal } = useApp();
+  const { live, config } = entry;
+  const isAll = entry.scope === 'all';
+  const account = accounts.find((a) => a.id === entry.scope) ?? null;
+  const spec = providers.find((p) => p.id === account?.provider);
+  const mode = live?.mode ?? config?.mode ?? 'fuse';
+  const isFuse = mode === 'fuse';
+  const location = live?.location ?? config?.target ?? '';
+  const stackAccounts = isAll ? accounts.slice(0, 3) : [];
 
   const goToFiles = () => {
     if (isAll) navigate({ view: 'files', accountId: null, path: '/' });
-    else navigate({ view: 'files', accountId: mount.scope, path: '/' });
+    else navigate({ view: 'files', accountId: entry.scope, path: '/' });
   };
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
 
   return (
-    <article className="mount-card">
-      <div className="mount-top">
-        <div className={cx('mount-icon', isAll && 'mount-icon--stack')} aria-hidden="true">
-          {isAll ? (
-            stackAccounts.length > 0 ? (
-              stackAccounts.map((acc, i) => (
-                <span key={acc.id} className="mount-icon-tile" style={{ zIndex: 3 - i }}>
-                  <ProviderGlyph provider={acc.provider} size={18} />
-                </span>
-              ))
-            ) : (
-              <span className="mount-icon-tile">
-                <HardDrive size={19} />
+    <article
+      className={cx('mount-row', !live && 'is-unmounted')}
+      onClick={goToFiles}
+      title="Open files in this mount"
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') goToFiles();
+      }}
+    >
+      <div className={cx('mount-icon', isAll && 'mount-icon--stack')} aria-hidden="true">
+        {isAll ? (
+          stackAccounts.length > 0 ? (
+            stackAccounts.map((acc, i) => (
+              <span key={acc.id} className="mount-icon-tile" style={{ zIndex: 3 - i }}>
+                <ProviderGlyph provider={acc.provider} size={18} />
               </span>
-            )
+            ))
           ) : (
             <span className="mount-icon-tile">
-              <ProviderGlyph provider={account?.provider ?? 'local'} size={20} />
+              <HardDrive size={19} />
             </span>
-          )}
-        </div>
-        <div className="mount-title">
-          <h3 title={mount.scopeName}>{mount.scopeName}</h3>
-          <p>
-            {isAll
-              ? `All clouds · ${pluralize(accounts.length, 'account')} in one drive`
-              : `${spec?.name ?? account?.name ?? 'Cloud'} · one account`}
-          </p>
-        </div>
-        <span className="status-chip">
-          <span className="status-dot" />
-          Live
-        </span>
-      </div>
-
-      <div className="mount-mode-row">
-        <span className={cx('mode-chip', isFuse ? 'mode-chip--fuse' : 'mode-chip--webdav')}>
-          {isFuse ? <HardDrive size={12.5} /> : <Globe size={12.5} />}
-          {isFuse ? 'FUSE' : 'WebDAV'}
-          <span className="mode-chip-sub">{isFuse ? 'local drive' : 'local share'}</span>
-        </span>
-        <span className="mount-since" title={new Date(mount.startedAt).toLocaleString()}>
-          Running {started}
-          {mount.pid ? ` · PID ${mount.pid}` : ''}
-        </span>
-      </div>
-
-      <div className="mount-location">
-        <div className="mount-location-text">
-          <span className="loc-label">{locLabel}</span>
-          <code title={mount.location}>{mount.location}</code>
-        </div>
-        <div className="mount-location-actions">
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            onClick={() => void copyText(mount.location, locLabel)}
-            title={`Copy ${locLabel.toLowerCase()}`}
-            aria-label={`Copy ${locLabel.toLowerCase()}`}
-          >
-            <Copy size={14.5} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            onClick={handleOpen}
-            title={isFuse ? 'Open in file manager' : 'Open in browser'}
-            aria-label={isFuse ? 'Open in file manager' : 'Open in browser'}
-          >
-            <ExternalLink size={14.5} />
-          </button>
-        </div>
-      </div>
-
-      {isFuse ? (
-        <p className="mount-note">
-          <Info size={13} />
-          <span>
-            Read &amp; write. Uses the {mount.location.startsWith('~') ? 'local' : 'system'} FUSE driver — WinFsp on Windows, macFUSE on macOS,
-            kernel FUSE on Linux.
+          )
+        ) : (
+          <span className="mount-icon-tile">
+            <ProviderGlyph provider={account?.provider ?? 'local'} size={20} />
           </span>
-        </p>
-      ) : (
-        <p className="mount-note">
-          <Info size={13} />
-          <span>
-            Sign in as <code>{mount.username ?? 'skyfiles'}</code>
-            {mount.token ? (
-              <>
-                {' '}
-                with token <code className="token-code">{mount.token.slice(0, 7)}…{mount.token.slice(-4)}</code>
-                <button
-                  type="button"
-                  className="inline-copy"
-                  onClick={() => void copyText(mount.token ?? '', 'Access token')}
-                  title="Copy access token"
-                >
-                  <Copy size={11.5} /> Copy token
-                </button>
-              </>
-            ) : null}
-          </span>
-        </p>
-      )}
+        )}
+      </div>
 
-      <div className="mount-foot">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={goToFiles}>
-          <FolderOpen size={14.5} /> Open in files
+      <div className="mount-row-main">
+        <div className="mount-row-head">
+          <h3 title={entry.scopeName}>{entry.scopeName}</h3>
+          <span className={cx('mode-chip', isFuse ? 'mode-chip--fuse' : 'mode-chip--webdav')}>
+            {isFuse ? <HardDrive size={12.5} /> : <Globe size={12.5} />}
+            {isFuse ? 'FUSE' : 'WebDAV'}
+          </span>
+        </div>
+        <p className="mount-row-sub">
+          {isAll
+            ? `All clouds · ${pluralize(accounts.length, 'account')} in one drive`
+            : `${spec?.name ?? account?.name ?? 'Cloud'} · one account`}
+        </p>
+        <div className="mount-row-location">
+          <code title={location || undefined}>
+            {location || (isFuse ? 'Mount path set in its configuration' : 'WebDAV URL created on mount')}
+          </code>
+          {location ? (
+            <button
+              type="button"
+              className="icon-btn icon-btn--xs"
+              onClick={(e) => {
+                stop(e);
+                void copyText(location, isFuse ? 'Mount path' : 'WebDAV URL');
+              }}
+              title={isFuse ? 'Copy mount path' : 'Copy WebDAV URL'}
+              aria-label={isFuse ? 'Copy mount path' : 'Copy WebDAV URL'}
+            >
+              <Copy size={13.5} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mount-row-actions" onClick={stop}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={Boolean(live)}
+          title={live ? 'Already mounted' : 'Mount this drive (asks for confirmation)'}
+          onClick={() => config && openModal({ type: 'mountConfirm', config })}
+        >
+          <HardDriveDownload size={14.5} /> Mount
         </button>
-        <span className="mount-foot-spacer" />
-        <button type="button" className="btn btn-ghost btn-sm btn-danger-ghost" onClick={() => void unmountMount(mount.id)}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={!live}
+          title={live ? 'Unmount (configuration is kept)' : 'Not mounted'}
+          onClick={() => live && openModal({ type: 'unmountMount', mount: live })}
+        >
           <Unplug size={14.5} /> Unmount
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={Boolean(live) || !config}
+          title={
+            live
+              ? 'Unmount first to edit this mount'
+              : !config
+                ? 'No saved configuration to edit'
+                : 'Edit mode / location'
+          }
+          onClick={() => config && openModal({ type: 'mount', configId: config.id, scope: config.scope })}
+        >
+          <Pencil size={14.5} /> Edit
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          title="Mount details"
+          onClick={() => openModal({ type: 'mountInfo', mount: live, config })}
+        >
+          <Info size={14.5} /> Info
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm btn-danger-ghost"
+          disabled={Boolean(live) || !config}
+          title={
+            live
+              ? 'Unmount first, then delete the mount configuration'
+              : !config
+                ? 'No saved configuration to delete'
+                : 'Delete the saved mount configuration from this computer'
+          }
+          onClick={() => config && openModal({ type: 'deleteMountConfig', config })}
+        >
+          <Trash2 size={14.5} /> Delete
         </button>
       </div>
     </article>
@@ -149,21 +169,35 @@ function MountCard({ mount }: { mount: MountRecord }) {
 }
 
 export function MountsPage() {
-  const { mounts, accounts, loc, openModal, mountAll, pushToast } = useApp();
+  const { mounts, mountConfigs, openModal } = useApp();
+
+  // Every mount setup: saved configurations joined with their live mounts
+  // (plus any live mount that predates saved configurations).
+  const byKey = new Map<string, MountEntry>();
+  for (const cfg of mountConfigs) {
+    // One mount per cloud — a legacy combined "All clouds" setup is not shown.
+    if (cfg.scope === 'all') continue;
+    byKey.set(cfg.id, { key: cfg.id, scope: cfg.scope, scopeName: cfg.scopeName, config: cfg });
+  }
+  for (const m of mounts) {
+    if (m.scope === 'all') continue;
+    const existing =
+      (m.configId ? byKey.get(m.configId) : undefined) ??
+      Array.from(byKey.values()).find((e) => e.scope === m.scope);
+    if (existing) {
+      existing.live = m;
+    } else {
+      byKey.set(m.id, { key: m.id, scope: m.scope, scopeName: m.scopeName, live: m });
+    }
+  }
+  const entries = Array.from(byKey.values()).sort((a, b) => {
+    if (Boolean(a.live) !== Boolean(b.live)) return a.live ? -1 : 1;
+    return a.scopeName.localeCompare(b.scopeName);
+  });
+  const liveCount = entries.filter((e) => e.live).length;
 
   const goNewMount = () => {
-    // Let the dialog pick a sensible default scope (an unmounted account if
-    // "All clouds" is already live).
-    openModal({ type: 'mount', scope: loc.view === 'files' && loc.accountId ? loc.accountId : undefined });
-  };
-
-  const handleMountAll = async () => {
-    const existing = mounts.find((m) => m.scope === 'all');
-    if (existing) {
-      pushToast('info', 'All clouds is already mounted', `Live at ${existing.location}`);
-      return;
-    }
-    await mountAll();
+    openModal({ type: 'mount' });
   };
 
   return (
@@ -172,8 +206,8 @@ export function MountsPage() {
         <div>
           <h1 className="page-title">Mounts</h1>
           <p className="page-sub">
-            {mounts.length > 0
-              ? `${pluralize(mounts.length, 'active mount')} · clouds exposed as drives on this computer`
+            {entries.length > 0
+              ? `${pluralize(liveCount, 'mount')} live · ${pluralize(entries.length, 'saved setup')}`
               : 'Clouds exposed as local drives and WebDAV shares'}
           </p>
         </div>
@@ -184,14 +218,13 @@ export function MountsPage() {
         </div>
       </div>
 
-      {mounts.length === 0 ? (
+      {entries.length === 0 ? (
         <div className="panel panel--empty">
           <EmptyState
             art="mounts"
             title="No mounts yet"
-            body="Mount all your clouds at once or pick a single account. A mount appears as a normal drive in your file manager and stays available while SkyFiles runs in the tray."
           >
-            <button type="button" className="btn btn-primary" onClick={() => void handleMountAll()}>
+            <button type="button" className="btn btn-primary" onClick={() => openModal({ type: 'mount', scope: 'all' })}>
               <HardDriveDownload size={15.5} /> Mount all clouds
             </button>
             <button type="button" className="btn btn-secondary" onClick={goNewMount}>
@@ -200,53 +233,13 @@ export function MountsPage() {
           </EmptyState>
         </div>
       ) : (
-        <div className="mount-grid">
-          {mounts.map((mount) => (
-            <MountCard key={mount.id} mount={mount} />
+        <div className="mount-list">
+          {entries.map((entry) => (
+            <MountRow key={entry.key} entry={entry} />
           ))}
         </div>
       )}
 
-      <section className="mount-info" aria-label="How mounts run">
-        <div className="mount-info-head">
-          <span className="mount-info-icon">
-            <Terminal size={16} />
-          </span>
-          <div>
-            <h2>Mounts keep running in the tray</h2>
-            <p>
-              Mounts keep running in the tray after you close the window. SkyFiles Engine (<code>skyfilesd</code>) serves them, so your
-              drives and WebDAV shares stay available without a window open.
-            </p>
-          </div>
-        </div>
-        <div className="mount-info-grid">
-          <div className="mount-info-item">
-            <span className="mount-info-badge">
-              <HardDrive size={13} />
-            </span>
-            <h3>FUSE drives</h3>
-            <p>Native drives that every app can read and write. They need WinFsp on Windows or macFUSE on macOS; Linux uses the kernel FUSE driver.</p>
-          </div>
-          <div className="mount-info-item">
-            <span className="mount-info-badge">
-              <Globe size={13} />
-            </span>
-            <h3>WebDAV fallback</h3>
-            <p>No kernel drivers required. SkyFiles Engine serves a local WebDAV URL that Finder, Explorer or any WebDAV client can connect to.</p>
-          </div>
-          <div className="mount-info-item">
-            <span className="mount-info-badge">
-              <Unplug size={13} />
-            </span>
-            <h3>Unmount any time</h3>
-            <p>Unmounting ejects the drive right away. Cached files stay in the local cache until you clear them from Storage &amp; Cache.</p>
-          </div>
-        </div>
-        <div className="mount-info-foot">
-          Only clouds not already mounted can be added — {accounts.length === 0 ? 'connect a cloud first' : `${mounts.length} of ${accounts.length + 1} scopes are live`}.
-        </div>
-      </section>
     </div>
   );
 }

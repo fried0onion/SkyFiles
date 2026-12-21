@@ -126,7 +126,7 @@ export function EmptyState({
 }: {
   art: EmptyArtKind;
   title: string;
-  body: ReactNode;
+  body?: ReactNode;
   children?: ReactNode;
   compact?: boolean;
 }) {
@@ -136,7 +136,7 @@ export function EmptyState({
         <EmptyArt kind={art} />
       </div>
       <h3 className="empty-title">{title}</h3>
-      <p className="empty-body">{body}</p>
+      {body ? <p className="empty-body">{body}</p> : null}
       {children ? <div className="empty-actions">{children}</div> : null}
     </div>
   );

@@ -50,6 +50,9 @@ type Engine struct {
 
 	thumbMu        sync.Mutex
 	thumbsInflight map[string]*thumbCall
+
+	ctlMu    sync.Mutex
+	controls map[string]*transferControl // activity transfer id -> pause/cancel handle
 }
 
 // New builds an Engine around the configuration store. Accounts are not
@@ -93,6 +96,7 @@ func New(store *config.Store) (*Engine, error) {
 		uploadExpectedETag: map[string]string{},
 		uploadActivity:     map[string]string{},
 		thumbsInflight:     map[string]*thumbCall{},
+		controls:           map[string]*transferControl{},
 	}, nil
 }
 

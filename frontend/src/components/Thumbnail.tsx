@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { PreviewArt, RemoteFile } from '../api';
 import { cx } from '../lib/cx';
 import { providerColor } from '../lib/fileKind';
@@ -1479,11 +1479,21 @@ function isArt(value: string): value is PreviewArt {
 export function Thumbnail({ file, className }: { file: RemoteFile; className?: string }) {
   const uid = useId().replace(/:/g, '');
   const u = (k: string) => `${uid}-${k}`;
+  const [bitmapLoaded, setBitmapLoaded] = useState(false);
+  useEffect(() => {
+    setBitmapLoaded(false);
+  }, [file.thumbnailUrl]);
 
   if (file.thumbnailUrl) {
     return (
-      <div className={cx('thumb', 'thumb--bitmap', className)} aria-hidden="true">
-        <img src={file.thumbnailUrl} alt="" draggable={false} loading="lazy" />
+      <div className={cx('thumb', 'thumb--bitmap', className, bitmapLoaded && 'is-loaded')} aria-hidden="true">
+        <img
+          src={file.thumbnailUrl}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          onLoad={() => setBitmapLoaded(true)}
+        />
       </div>
     );
   }

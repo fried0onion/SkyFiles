@@ -6,11 +6,13 @@ import {
   Copy,
   Download,
   FolderPlus,
+  HardDriveDownload,
   Info,
   Loader2,
   LockKeyhole,
   Pencil,
   Trash2,
+  Unplug,
   X,
 } from 'lucide-react';
 import { api, unifiedPath, type RemoteFile } from '../api';
@@ -28,15 +30,13 @@ import { VideoPlayer } from './VideoPlayer';
 /* ------------------------------------------------------------------ */
 
 export function NewFolderDialog() {
-  const { modal, loc, accounts, folderLockedBy, createFolderInCurrent, closeModal } = useApp();
+  const { modal, folderLockedBy, createFolderInCurrent, closeModal } = useApp();
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   if (modal?.type !== 'newFolder') return null;
 
-  const account = accounts.find((a) => a.id === loc.accountId);
-  const locationLabel = loc.path === '/' ? account?.name ?? 'this cloud' : loc.path;
   const blocked = Boolean(folderLockedBy);
 
   const submit = async (e: FormEvent) => {
@@ -66,8 +66,7 @@ export function NewFolderDialog() {
             </span>
             <div>
               <h2 id="newfolder-title">New folder</h2>
-              <p className="modal-sub">Create a folder in {locationLabel}.</p>
-            </div>
+                </div>
           </div>
           <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close" disabled={busy}>
             <X size={17} />
@@ -101,14 +100,14 @@ export function NewFolderDialog() {
                 aria-invalid={Boolean(error)}
               />
             </div>
-            {error ? <p className="field-error">{error}</p> : <p className="field-help">Created in {account?.name ?? 'the cloud'} — no data leaves this device until a file is opened.</p>}
+            {error ? <p className="field-error">{error}</p> : null}
           </div>
         </div>
         <div className="modal-foot modal-foot--compact">
           <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || blocked}>
+          <button type="submit" className="btn btn-primary" data-busy={busy || undefined} disabled={busy || blocked}>
             {busy ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
             {busy ? 'Creating…' : 'Create folder'}
           </button>
@@ -226,18 +225,14 @@ export function RenameDialog() {
                 aria-invalid={Boolean(error)}
               />
             </div>
-            {error ? (
-              <p className="field-error">{error}</p>
-            ) : (
-              <p className="field-help">Keep the extension ({file.name.includes('.') && !file.isDir ? `.${file.name.split('.').pop()}` : 'none for folders'}) so apps open it correctly.</p>
-            )}
+            {error ? <p className="field-error">{error}</p> : null}
           </div>
         </div>
         <div className="modal-foot modal-foot--compact">
           <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || locked}>
+          <button type="submit" className="btn btn-primary" data-busy={busy || undefined} disabled={busy || locked}>
             {busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
             {busy ? 'Renaming…' : 'Rename'}
           </button>
@@ -291,7 +286,6 @@ export function DeleteDialog() {
             </span>
             <div>
               <h2 id="delete-title">{title}</h2>
-              <p className="modal-sub">This removes {targets.length === 1 ? 'the item' : 'the items'} from the cloud.</p>
             </div>
           </div>
           <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close" disabled={busy}>
@@ -339,12 +333,357 @@ export function DeleteDialog() {
           <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-danger" disabled={busy || locked.length > 0} title={locked.length > 0 ? 'Locked items can’t be deleted' : undefined}>
+          <button type="submit" className="btn btn-danger" data-busy={busy || undefined} disabled={busy || locked.length > 0} title={locked.length > 0 ? 'Locked items can’t be deleted' : undefined}>
             {busy ? <Loader2 size={15} className="spin" /> : <Trash2 size={15} />}
             {busy ? 'Deleting…' : single ? 'Delete' : `Delete ${targets.length} items`}
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Mount actions: unmount / delete configuration / info                */
+/* ------------------------------------------------------------------ */
+
+export function MountConfirmDialog() {
+  const { modal, startMountConfig, closeModal } = useApp();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (modal?.type !== 'mountConfirm') return null;
+  const config = modal.config;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await startMountConfig(config.id);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal onClose={() => !busy && closeModal()} size="sm" labelledBy="mount-confirm-title" closeOnOverlay={!busy}>
+      <form onSubmit={submit}>
+        <div className="modal-head modal-head--compact">
+          <div className="dialog-title-row">
+            <span className="dialog-icon">
+              <HardDriveDownload size={17} />
+            </span>
+            <div>
+              <h2 id="mount-confirm-title">Mount “{config.scopeName}”?</h2>
+            </div>
+          </div>
+          <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close" disabled={busy}>
+            <X size={17} />
+          </button>
+        </div>
+        <div className="modal-body modal-body--compact">
+          <dl className="meta-list">
+            <div className="meta-row">
+              <dt>Mode</dt>
+              <dd>{config.mode === 'fuse' ? 'FUSE local drive' : 'WebDAV share'}</dd>
+            </div>
+            <div className="meta-row meta-row--stack">
+              <dt>{config.mode === 'fuse' ? 'Mount path' : 'WebDAV URL'}</dt>
+              <dd>{config.mode === 'fuse' ? config.target || '—' : 'A loopback WebDAV URL is created when the mount starts.'}</dd>
+            </div>
+          </dl>
+          {error ? (
+            <div className="form-error" role="alert">
+              <Info size={15} />
+              <span>{error}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="modal-foot modal-foot--compact">
+          <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" data-busy={busy || undefined} disabled={busy}>
+            {busy ? <Loader2 size={15} className="spin" /> : <HardDriveDownload size={15} />}
+            {busy ? 'Mounting…' : 'Mount'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function UnmountMountDialog() {
+  const { modal, transfers, orderedFiles, unmountMount, closeModal } = useApp();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (modal?.type !== 'unmountMount') return null;
+  const mount = modal.mount;
+
+  const inScope = (accountId: string | undefined) =>
+    mount.scope === 'all' || (accountId !== undefined && accountId === mount.scope);
+  const activeOps = transfers.filter(
+    (t) => (t.status === 'running' || t.status === 'verifying' || t.status === 'queued') && inScope(t.accountId),
+  );
+  const lockedFiles = orderedFiles.filter((f) => f.lock && inScope(f.accountId));
+  const opLabel = (t: (typeof activeOps)[number]) =>
+    `${t.kind === 'upload' ? 'Uploading' : 'Downloading'} “${t.name}”${
+      t.totalBytes > 0 ? ` — ${Math.round((t.transferredBytes / t.totalBytes) * 100)}%` : ''
+    }${t.status === 'queued' ? ' (queued)' : t.status === 'verifying' ? ' (verifying)' : ''}`;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await unmountMount(mount.id);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal onClose={() => !busy && closeModal()} size="sm" labelledBy="unmount-mount-title" closeOnOverlay={!busy}>
+      <form onSubmit={submit}>
+        <div className="modal-head modal-head--compact">
+          <div className="dialog-title-row">
+            <span className="dialog-icon">
+              <Unplug size={17} />
+            </span>
+            <div>
+              <h2 id="unmount-mount-title">Unmount “{mount.scopeName}”?</h2>
+            </div>
+          </div>
+          <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close" disabled={busy}>
+            <X size={17} />
+          </button>
+        </div>
+        <div className="modal-body modal-body--compact">
+          <p className="dialog-copy">
+            “{mount.scopeName}” stops being available as a {mount.mode === 'fuse' ? 'local drive' : 'WebDAV share'} at{' '}
+            <code>{mount.location}</code>. The saved mount configuration is kept, so you can mount it again any time — no cloud
+            files are changed.
+          </p>
+          {activeOps.length > 0 || lockedFiles.length > 0 ? (
+            <div className="inline-alert inline-alert--warn" role="alert">
+              <AlertTriangle size={15} />
+              <span>
+                <strong>Operations are still in progress on this mount:</strong>
+                <ul className="mount-op-list">
+                  {activeOps.slice(0, 4).map((t) => (
+                    <li key={t.id}>{opLabel(t)}</li>
+                  ))}
+                  {activeOps.length > 4 ? <li>+ {activeOps.length - 4} more</li> : null}
+                  {lockedFiles.slice(0, 3).map((f) => (
+                    <li key={`${f.accountId}:${f.path}`}>“{f.name}” is open in another app</li>
+                  ))}
+                  {lockedFiles.length > 3 ? <li>+ {lockedFiles.length - 3} more locked items</li> : null}
+                </ul>
+                Unmounting interrupts them; unfinished transfers can be resumed later.
+              </span>
+            </div>
+          ) : null}
+          {error ? (
+            <div className="form-error" role="alert">
+              <Info size={15} />
+              <span>{error}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="modal-foot modal-foot--compact">
+          <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" data-busy={busy || undefined} disabled={busy}>
+            {busy ? <Loader2 size={15} className="spin" /> : <Unplug size={15} />}
+            {busy ? 'Unmounting…' : 'Unmount'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function DeleteMountConfigDialog() {
+  const { modal, deleteMountConfig, closeModal } = useApp();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (modal?.type !== 'deleteMountConfig') return null;
+  const config = modal.config;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteMountConfig(config.id);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal onClose={() => !busy && closeModal()} size="sm" labelledBy="delete-mount-title" closeOnOverlay={!busy}>
+      <form onSubmit={submit}>
+        <div className="modal-head modal-head--compact">
+          <div className="dialog-title-row">
+            <span className="dialog-icon dialog-icon--danger">
+              <Trash2 size={16} />
+            </span>
+            <div>
+              <h2 id="delete-mount-title">Delete mount configuration?</h2>
+            </div>
+          </div>
+          <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close" disabled={busy}>
+            <X size={17} />
+          </button>
+        </div>
+        <div className="modal-body modal-body--compact">
+          <p className="dialog-copy">
+            The saved {config.mode === 'fuse' ? 'FUSE drive' : 'WebDAV share'} setup
+            {config.target ? (
+              <>
+                {' '}
+                for <code>{config.target}</code>
+              </>
+            ) : (
+              ''
+            )}{' '}
+            is permanently deleted from this device. <strong>No cloud files are deleted</strong> — you can create a fresh mount
+            for this cloud any time.
+          </p>
+          {error ? (
+            <div className="form-error" role="alert">
+              <Info size={15} />
+              <span>{error}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="modal-foot modal-foot--compact">
+          <button type="button" className="btn btn-ghost" onClick={closeModal} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-danger" data-busy={busy || undefined} disabled={busy}>
+            {busy ? <Loader2 size={15} className="spin" /> : <Trash2 size={15} />}
+            {busy ? 'Deleting…' : 'Delete configuration'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function MountInfoDialog() {
+  const { modal, copyText, closeModal } = useApp();
+
+  if (modal?.type !== 'mountInfo') return null;
+  const { mount, config } = modal;
+  const scopeName = mount?.scopeName ?? config?.scopeName ?? 'Mount';
+  const live = Boolean(mount);
+  const mode = mount?.mode ?? config?.mode ?? 'fuse';
+  const location = mount?.location ?? (config?.target || (mode === 'webdav' ? 'Created when mounted (loopback WebDAV URL)' : '—'));
+  const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '—');
+
+  return (
+    <Modal onClose={closeModal} size="sm" labelledBy="mount-info-title">
+      <div className="modal-head modal-head--compact">
+        <div className="dialog-title-row">
+          <span className="dialog-icon">
+            <Info size={17} />
+          </span>
+          <div>
+            <h2 id="mount-info-title" title={scopeName}>{scopeName}</h2>
+          </div>
+        </div>
+        <button type="button" className="icon-btn modal-close" onClick={closeModal} aria-label="Close">
+          <X size={17} />
+        </button>
+      </div>
+      <div className="modal-body modal-body--compact">
+        <dl className="meta-list">
+          <div className="meta-row">
+            <dt>Status</dt>
+            <dd>{live ? 'Mounted' : 'Unmounted'}</dd>
+          </div>
+          <div className="meta-row">
+            <dt>Mode</dt>
+            <dd>{mode === 'fuse' ? 'FUSE local drive' : 'WebDAV share'}</dd>
+          </div>
+          <div className="meta-row">
+            <dt>{mode === 'fuse' ? 'Mount path' : 'WebDAV URL'}</dt>
+            <dd>
+              <button type="button" className="meta-path" onClick={() => void copyText(location, 'Location')} title="Copy">
+                <code>{location}</code>
+                <Copy size={12.5} />
+              </button>
+            </dd>
+          </div>
+          {live && mount?.startedAt ? (
+            <div className="meta-row">
+              <dt>Mounted at</dt>
+              <dd>{fmtDate(mount.startedAt)}</dd>
+            </div>
+          ) : null}
+          {live && mount?.pid ? (
+            <div className="meta-row">
+              <dt>Serving process</dt>
+              <dd>PID {mount.pid}</dd>
+            </div>
+          ) : null}
+          {live && mode === 'webdav' ? (
+            <>
+              <div className="meta-row">
+                <dt>Username</dt>
+                <dd>
+                  <code>{mount?.username ?? 'skyfiles'}</code>
+                </dd>
+              </div>
+              {mount?.token ? (
+                <div className="meta-row meta-row--stack">
+                  <dt>Access token</dt>
+                  <dd>
+                    <button type="button" className="meta-path" onClick={() => void copyText(mount.token ?? '', 'Access token')} title="Copy access token">
+                      <code>{mount.token}</code>
+                      <Copy size={12.5} />
+                    </button>
+                  </dd>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {config ? (
+            <>
+              <div className="meta-row">
+                <dt>Configuration created</dt>
+                <dd>{fmtDate(config.createdAt)}</dd>
+              </div>
+              <div className="meta-row">
+                <dt>Configuration updated</dt>
+                <dd>{fmtDate(config.updatedAt)}</dd>
+              </div>
+            </>
+          ) : (
+            <div className="meta-row meta-row--stack">
+              <dt>Configuration</dt>
+              <dd>None saved — this mount predates saved mount configurations.</dd>
+            </div>
+          )}
+        </dl>
+      </div>
+      <div className="modal-foot modal-foot--compact">
+        <button type="button" className="btn btn-primary" onClick={closeModal}>
+          Done
+        </button>
+      </div>
     </Modal>
   );
 }
@@ -582,13 +921,6 @@ export function Lightbox() {
           <div className="lightbox-art">
             <Thumbnail file={file} />
           </div>
-          <p className="lightbox-caption">
-            {api.kind === 'mock'
-              ? 'Full-screen preview. In the desktop app the original file loads from ' +
-                file.accountName +
-                ' on demand — this browser demo shows the generated local artwork.'
-              : 'Preview artwork is generated locally. Use Download to open the original file in your app.'}
-          </p>
         </div>
       )}
     </div>,

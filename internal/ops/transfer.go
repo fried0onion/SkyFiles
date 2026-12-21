@@ -70,6 +70,10 @@ func (e *Engine) DownloadToFile(ctx context.Context, path, destination, surface,
 		TotalBytes:  info.Size,
 		Protocol:    "resumable-range",
 	})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctl := e.registerTransferControl(rec.ID, cancel)
+	defer e.unregisterTransferControl(rec.ID)
 	res, derr := e.transfers.Download(ctx, prov, transfer.DownloadOptions{
 		AccountID:   acc.ID,
 		RemotePath:  remote,
@@ -77,6 +81,9 @@ func (e *Engine) DownloadToFile(ctx context.Context, path, destination, surface,
 		ETag:        info.ETag,
 		Size:        info.Size,
 		OnProgress: func(done, total int64) {
+			if waitWhilePaused(ctx, ctl) != nil {
+				return
+			}
 			e.activity.Progress(rec.ID, done)
 		},
 	})

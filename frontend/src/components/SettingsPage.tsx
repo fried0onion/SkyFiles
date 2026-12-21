@@ -9,7 +9,6 @@ import {
   Folder,
   HardDrive,
   HardDriveDownload,
-  Info,
   Loader2,
   Monitor,
   MonitorPlay,
@@ -22,8 +21,9 @@ import {
 } from 'lucide-react';
 import type { Settings, Skin, ThemeMode, ViewName } from '../api';
 import { cx } from '../lib/cx';
+import { useSegPill } from '../lib/useSegPill';
 import { formatBytes, formatDateTime, pluralize } from '../lib/format';
-import { SKIN_DESCRIPTION, SKIN_LABEL } from '../lib/platform';
+import { SKIN_LABEL } from '../lib/platform';
 import { useApp } from '../state/store';
 import { LogoMark } from './Logo';
 
@@ -89,7 +89,7 @@ function SectionCard({
 }: {
   icon: ReactNode;
   title: string;
-  desc: string;
+  desc?: string;
   children: ReactNode;
   danger?: boolean;
   id?: string;
@@ -100,7 +100,7 @@ function SectionCard({
         <span className="settings-card-icon">{icon}</span>
         <div>
           <h2>{title}</h2>
-          <p>{desc}</p>
+          {desc ? <p>{desc}</p> : null}
         </div>
       </header>
       <div className="settings-card-body">{children}</div>
@@ -289,6 +289,11 @@ export function SettingsPage() {
     navigate,
   } = useApp();
   const [busyKind, setBusyKind] = useState<'thumbnails' | 'content' | 'all' | null>(null);
+  const themePill = useSegPill(THEME_OPTIONS.findIndex((o) => o.value === themeMode));
+  const skinPill = useSegPill(SKIN_OPTIONS.findIndex((o) => o.value === skin));
+  const enginePill = useSegPill(
+    VIDEO_ENGINE_OPTIONS.findIndex((o) => o.value === settings?.videoPlayerEngine),
+  );
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -297,7 +302,18 @@ export function SettingsPage() {
     };
   }, []);
 
-  if (!settings || !stats) return <div className="page-scroll" />;
+  if (!settings || !stats) {
+    return (
+      <div className="page-scroll" aria-busy="true">
+        <div className="settings-skeleton">
+          <span className="sk sk-title" />
+          <span className="sk sk-card" />
+          <span className="sk sk-card" />
+          <span className="sk sk-card" />
+        </div>
+      </div>
+    );
+  }
 
   const limit = stats.cacheLimitBytes || 1;
   const pct = (bytes: number): string => `${Math.min(100, Math.max(0, (bytes / limit) * 100))}%`;
@@ -341,7 +357,6 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">Settings</h1>
-          <p className="page-sub">Appearance, storage &amp; cache, mounting and local data.</p>
         </div>
       </div>
 
@@ -350,16 +365,23 @@ export function SettingsPage() {
         <SectionCard
           icon={<Palette size={17} />}
           title="Appearance"
-          desc="Theme, transparency and the platform skin used for window chrome."
+
         >
-          <SettingRow title="Theme" desc="Follow this computer’s appearance, or keep SkyFiles light or dark.">
-            <div className="seg-control seg-control--wide" role="group" aria-label="Theme">
+          <SettingRow title="Theme">
+            <div
+              className="seg-control seg-control--wide seg-has-pill"
+              role="group"
+              aria-label="Theme"
+              ref={themePill.ref}
+            >
+              <span className="seg-pill" style={themePill.pillStyle} aria-hidden="true" />
               {THEME_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 return (
                   <button
                     key={opt.value}
                     type="button"
+                    data-seg
                     className={cx('seg-btn', themeMode === opt.value && 'is-active')}
                     aria-pressed={themeMode === opt.value}
                     onClick={() => void setTheme(opt.value)}
@@ -374,7 +396,7 @@ export function SettingsPage() {
 
           <SettingRow
             title="Transparency effects"
-            desc="Blur the desktop backdrop and panels behind glass chrome. Turn off for solid, higher-contrast surfaces."
+
           >
             <div className="setting-inline">
               <span className={cx('state-chip', transparencyOn && 'is-on')}>{transparencyOn ? 'Glass' : 'Solid'}</span>
@@ -385,13 +407,20 @@ export function SettingsPage() {
           {devTools ? (
             <SettingRow
               title="Platform skin"
-              desc="Design-preview switch for reviewers. In the desktop app SkyFiles picks the native skin for this computer automatically."
+
             >
-              <div className="seg-control seg-control--wide" role="group" aria-label="Platform skin">
+              <div
+                className="seg-control seg-control--wide seg-has-pill"
+                role="group"
+                aria-label="Platform skin"
+                ref={skinPill.ref}
+              >
+                <span className="seg-pill" style={skinPill.pillStyle} aria-hidden="true" />
                 {SKIN_OPTIONS.map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
+                    data-seg
                     className={cx('seg-btn', skin === opt.value && 'is-active')}
                     aria-pressed={skin === opt.value}
                     onClick={() => previewSkin(opt.value)}
@@ -403,31 +432,26 @@ export function SettingsPage() {
             </SettingRow>
           ) : null}
 
-          <div className="settings-note">
-            <Info size={15} />
-            <p>
-              {devTools ? (
-                <>
-                  <strong>{SKIN_LABEL[skin]} skin</strong> — {SKIN_DESCRIPTION[skin]}.{' '}
-                </>
-              ) : null}
-              Animations and transitions are reduced automatically when your system asks for less motion.
-            </p>
-          </div>
         </SectionCard>
 
         {/* ---------------- Video playback ---------------- */}
         <SectionCard
           icon={<MonitorPlay size={17} />}
           title="Video playback"
-          desc="In-app video player engine and automatic fallback for compatible files."
+
         >
           <SettingRow
             stack
             title="Video player engine"
-            desc="All playback happens inside SkyFiles. Auto uses OS/WebView hardware decode for compatible files and falls back to local ffmpeg transcode in-app. The embedded MPV engine is not bundled yet and will use the native engine where available once it ships. SkyFiles never opens an external player."
+
           >
-            <div className="seg-control seg-control--full video-engine-seg" role="group" aria-label="Video player engine">
+            <div
+              className="seg-control seg-control--full video-engine-seg seg-has-pill"
+              role="group"
+              aria-label="Video player engine"
+              ref={enginePill.ref}
+            >
+              <span className="seg-pill" style={enginePill.pillStyle} aria-hidden="true" />
               {VIDEO_ENGINE_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = settings.videoPlayerEngine === opt.value;
@@ -435,6 +459,7 @@ export function SettingsPage() {
                   <button
                     key={opt.value}
                     type="button"
+                    data-seg
                     className={cx('seg-btn', active && 'is-active')}
                     aria-pressed={active}
                     title={opt.hint}
@@ -472,7 +497,7 @@ export function SettingsPage() {
         <SectionCard
           icon={<Database size={17} />}
           title="Storage & cache"
-          desc="Control how much disk space SkyFiles uses for hot cache, offline files and local thumbnails."
+
         >
           <div className="usage-card">
             <div className="usage-top">
@@ -535,7 +560,7 @@ export function SettingsPage() {
 
           <SettingRow
             title="Total cache limit"
-            desc="Upper bound for every cached byte. When usage passes this limit the oldest hot-cache files are evicted first."
+
           >
             <NumberField
               label="Total cache limit in gigabytes"
@@ -548,7 +573,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Thumbnail limit"
-            desc="One local 720p thumbnail per file is reused by the grid and the inspector. Thumbnails are never uploaded."
+
           >
             <NumberField
               label="Thumbnail cache limit in megabytes"
@@ -561,7 +586,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Hot retention"
-            desc="Downloaded files stay in the fast cache for this many days after they were last used."
+
           >
             <NumberField
               label="Hot cache retention in days"
@@ -574,7 +599,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Minimum free space"
-            desc="SkyFiles frees cache early if this disk drops below this margin, even before the cache limit is reached."
+
           >
             <NumberField
               label="Minimum free disk space in gigabytes"
@@ -587,7 +612,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Local 720p thumbnails"
-            desc="Generate a single local thumbnail per file for the grid and preview pane. Turning this off clears cached thumbnails."
+
           >
             <Toggle
               checked={settings.thumbnailsEnabled}
@@ -608,7 +633,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={!hasThumbs || Boolean(busyKind)}
+                data-busy={busyKind === 'thumbnails' || undefined} disabled={!hasThumbs || Boolean(busyKind)}
                 title={hasThumbs ? `Free ${formatBytes(stats.thumbnailBytes)} of local thumbnails` : 'No thumbnails cached'}
                 onClick={() => void runClear('thumbnails')}
               >
@@ -617,7 +642,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={!hasContent || Boolean(busyKind)}
+                data-busy={busyKind === 'content' || undefined} disabled={!hasContent || Boolean(busyKind)}
                 title={hasContent ? 'Free hot cache, streaming buffers and staging data' : 'No cached files to clear'}
                 onClick={() => void runClear('content')}
               >
@@ -626,7 +651,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 className="btn btn-danger-outline btn-sm"
-                disabled={!hasAny || Boolean(busyKind)}
+                data-busy={busyKind === 'all' || undefined} disabled={!hasAny || Boolean(busyKind)}
                 title={hasAny ? 'Remove every cached byte, including pinned offline files' : 'Cache is already empty'}
                 onClick={() => void runClear('all')}
               >
@@ -640,11 +665,11 @@ export function SettingsPage() {
         <SectionCard
           icon={<HardDriveDownload size={17} />}
           title="Mounting"
-          desc="Where drives are created, what starts with your computer and how mounts behave in the tray."
+
         >
           <SettingRow
             title="Mount base path"
-            desc="New FUSE mounts are created inside this folder. Existing mounts keep their current location until remounted."
+
           >
             <TextField
               label="Mount base path"
@@ -656,7 +681,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Start SkyFiles at login"
-            desc="Launch SkyFiles Engine when you sign in so your mounted drives are ready straight away."
+
           >
             <Toggle
               checked={settings.startAtLogin}
@@ -666,7 +691,7 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow
             title="Keep mounts running in the tray"
-            desc="Mount-only and tray behavior: closing the window keeps SkyFiles Engine and its mounts alive. Quit from the tray icon to stop them."
+
           >
             <Toggle
               checked={settings.mountOnlyTray}
@@ -674,13 +699,6 @@ export function SettingsPage() {
               label="Keep mounts running in the tray"
             />
           </SettingRow>
-          <div className="settings-note">
-            <Info size={15} />
-            <p>
-              Mounts keep running in the tray after you close the window. SkyFiles Engine (<code>skyfilesd</code>) serves them. FUSE mounts
-              need WinFsp on Windows or macFUSE on macOS; WebDAV fallback works without kernel drivers.
-            </p>
-          </div>
           <div className="settings-inline-stats">
             <span>
               <HardDrive size={13} /> {pluralize(mounts.length, 'active mount')}
@@ -706,7 +724,6 @@ export function SettingsPage() {
                 <h2>SkyFiles</h2>
                 <span className="version-pill">v0.1.0</span>
               </div>
-              <p>Every cloud, one sky.</p>
             </div>
             <span className="about-made">© 2026 fried0onion</span>
           </div>
@@ -738,7 +755,7 @@ export function SettingsPage() {
         <SectionCard
           icon={<AlertTriangle size={17} />}
           title="Danger zone"
-          desc="Remove local data and uninstall SkyFiles from this computer."
+
           danger
         >
           <div className="danger-row">

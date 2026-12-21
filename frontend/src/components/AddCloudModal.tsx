@@ -11,7 +11,6 @@ import {
   Lock,
   Plus,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { api, ApiError, type FieldSpec, type ProviderSpec } from '../api';
@@ -83,7 +82,6 @@ function FieldControl({
           </select>
           <ChevronDown size={14} className="select-chev" aria-hidden="true" />
         </div>
-        {field.help ? <p className="field-help">{field.help}</p> : null}
       </div>
     );
   }
@@ -128,10 +126,6 @@ function FieldControl({
       {error ? (
         <p className="field-error" id={`${id}-err`}>
           {error}
-        </p>
-      ) : field.help ? (
-        <p className="field-help" id={`${id}-help`}>
-          {field.help}
         </p>
       ) : null}
     </div>
@@ -234,11 +228,6 @@ export function AddCloudModal() {
             Add a cloud <span className="eyebrow-dot">·</span> Step {step} of 2
           </span>
           <h2 id="addcloud-title">{nextStepTitle}</h2>
-          <p className="modal-sub">
-            {step === 1
-              ? 'Pick a cloud, object store or a folder on this computer. You can add more at any time.'
-              : 'Name this account and enter what SkyFiles needs to reach it.'}
-          </p>
         </div>
         <button type="button" className="icon-btn modal-close" onClick={close} aria-label="Close" title="Close" disabled={busy}>
           <X size={17} />
@@ -294,13 +283,12 @@ export function AddCloudModal() {
         </>
       ) : provider ? (
         <form id="add-cloud-form" className="wizard-form-wrap" onSubmit={submit} noValidate>
-          <div className="modal-body wizard-body">
+          <div className="modal-body wizard-body wizard-step" key={step}>
             <aside className="wizard-aside">
               <div className="provider-summary">
                 <ProviderTile provider={provider.id} color={provider.color} size={40} />
                 <div>
                   <strong>{provider.name}</strong>
-                  <p>{provider.description}</p>
                 </div>
               </div>
 
@@ -319,29 +307,7 @@ export function AddCloudModal() {
                 </div>
               ) : null}
 
-              {provider.id === 'demo' ? (
-                <div className="aside-callout">
-                  <Sparkles size={15} />
-                  <p>
-                    <strong>Nothing to enter.</strong> The demo cloud adds a small sample workspace — Documents, Photos, Projects and a
-                    welcome note — that you can browse, pin, rename and mount.
-                  </p>
-                </div>
-              ) : (
-                <ul className="aside-points">
-                  <li>Files stream on demand — nothing is mirrored to disk.</li>
-                  <li>One local 720p thumbnail per file, never uploaded.</li>
-                  <li>Mount it as a drive later from the Mounts page.</li>
-                </ul>
-              )}
 
-              <div className="demo-note">
-                <ShieldCheck size={14} />
-                <p>
-                  <strong>Browser demo.</strong> Credentials are handed to the in-memory mock backend for this tab only. Nothing is saved to
-                  disk or sent over the network.
-                </p>
-              </div>
             </aside>
 
             <div className="wizard-form">
@@ -367,11 +333,7 @@ export function AddCloudModal() {
                     aria-invalid={Boolean(errors.__name)}
                   />
                 </div>
-                {errors.__name ? (
-                  <p className="field-error">{errors.__name}</p>
-                ) : (
-                  <p className="field-help">Shown in the sidebar, breadcrumbs and mount dialogs — and used as the folder in the unified filesystem.</p>
-                )}
+                {errors.__name ? <p className="field-error">{errors.__name}</p> : null}
               </div>
 
               {requiredFields.map((f) => (
@@ -396,9 +358,6 @@ export function AddCloudModal() {
                     <ChevronDown size={14} className="advanced-chev" />
                   </summary>
                   <div className="advanced-body">
-                    <p className="advanced-note">
-                      <Info size={13} /> Optional for managed deployments. Leave blank to use the SkyFiles OAuth app.
-                    </p>
                     {optionalFields.map((f) => (
                       <FieldControl
                         key={f.key}

@@ -23,7 +23,9 @@ import {
   type FileRef,
   type ListDirRequest,
   type ListDirResult,
+  type MountConfig,
   type MountMode,
+  type OpenWithApp,
   type MountRecord,
   type MountSuggestion,
   type OpenResult,
@@ -51,6 +53,7 @@ import {
   PROVIDER_SPECS,
   SEED_ACCOUNTS,
   SEED_MOUNTS,
+  SEED_MOUNT_CONFIGS,
   SEED_RECENT,
   SECRET_FIELD_KEYS,
   createSeedCacheStats,
@@ -71,6 +74,7 @@ interface MockState {
   files: RemoteFile[];
   recent: RecentEntry[];
   mounts: MountRecord[];
+  mountConfigs: MountConfig[];
   transfers: TransferRecord[];
   /** Nominal speed per active transfer so jitter never compounds across ticks. */
   transferSpeeds: Record<string, number>;
@@ -177,6 +181,7 @@ function createInitialState(): MockState {
     files: createSeedFiles(),
     recent: SEED_RECENT.map((r) => ({ ...r })),
     mounts: SEED_MOUNTS.map((m) => ({ ...m })),
+    mountConfigs: SEED_MOUNT_CONFIGS.map((c) => ({ ...c })),
     transfers,
     transferSpeeds,
     transferLastTick: now,
@@ -644,6 +649,7 @@ _This is sample content created by the browser demo. No data left this tab._
     this.state.files = this.state.files.filter((f) => f.accountId !== acc.id);
     this.state.recent = this.state.recent.filter((r) => r.accountId !== acc.id);
     this.state.mounts = this.state.mounts.filter((m) => m.scope !== acc.id);
+    this.state.mountConfigs = this.state.mountConfigs.filter((c) => c.scope !== acc.id);
   }
 
   /* -------------------------------- files -------------------------- */
@@ -956,7 +962,7 @@ _This is sample content created by the browser demo. No data left this tab._
     return { data: '', mimeType: file.mimeType || 'application/octet-stream', size: file.size };
   }
 
-  async openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult> {
+  async openFile(req: FileRef & { mode: 'open' | 'edit'; app?: string }): Promise<OpenResult> {
     await latency(100, 180);
     const acc = this.account(req.accountId);
     const file = this.find(acc.id, req.path);
@@ -968,7 +974,9 @@ _This is sample content created by the browser demo. No data left this tab._
       );
     }
     this.recentFor(file, req.mode === 'edit' ? 'edited' : 'opened');
-    let message = `Opening “${file.name}” in its default app (demo).`;
+    let message = req.app
+      ? `Opening “${file.name}” in ${req.app} (demo).`
+      : `Opening “${file.name}” in its default app (demo).`;
     if (req.mode === 'edit') {
       message = file.lock?.mode === 'write'
         ? `“${file.name}” is already open for editing in SkyFiles (demo).`
@@ -977,6 +985,16 @@ _This is sample content created by the browser demo. No data left this tab._
       message = `Opened a read-only copy — “${file.name}” is being edited in SkyFiles.`;
     }
     return { ok: true, message };
+  }
+
+  async listOpenWithApps(_req: FileRef): Promise<OpenWithApp[]> {
+    await latency(60, 120);
+    return [
+      { id: 'text-editor', label: 'Text Editor' },
+      { id: 'image-viewer', label: 'Image Viewer' },
+      { id: 'media-player', label: 'Media Player' },
+      { id: 'web-browser', label: 'Web Browser' },
+    ];
   }
 
   async recordRecent(req: FileRef & { action: string }): Promise<void> {
@@ -1053,14 +1071,97 @@ _This is sample content created by the browser demo. No data left this tab._
       record.token = `sf_dav_${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
     }
     this.state.mounts.push(record);
+    record.configId = this.upsertMountConfig(scopeName, req.scope, suggestion.resolvedMode, suggestion.resolvedMode === 'fuse' ? location : '');
     return clone(record);
   }
 
-  async removeMount(req: { id: string }): Promise<void> {
+  /** Saves (or updates, one per scope) the mount configuration. Returns its id. */
+  private upsertMountConfig(scopeName: string, scope: string, mode: MountRecord['mode'], target: string): string {
+    const now = new Date().toISOString();
+    const existing = this.state.mountConfigs.find((c) => c.scope === scope);
+    if (existing) {
+      existing.scopeName = scopeName;
+      existing.mode = mode;
+      existing.target = target || undefined;
+      existing.updatedAt = now;
+      return existing.id;
+    }
+    this.state.seq += 1;
+    const cfg: MountConfig = {
+      id: `mntcfg-${this.state.seq}`,
+      scope,
+      scopeName,
+      mode,
+      target: target || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.mountConfigs.push(cfg);
+    return cfg.id;
+  }
+
+  async unmountMount(req: { id: string }): Promise<void> {
     await sleep(420);
     const mount = this.state.mounts.find((m) => m.id === req.id);
     if (!mount) throw new ApiError('not-found', 'That mount is no longer active.');
+    // Unmount stops the live mount only; its saved configuration stays.
     this.state.mounts = this.state.mounts.filter((m) => m.id !== req.id);
+  }
+
+  async listMountConfigs(): Promise<MountConfig[]> {
+    return clone(this.state.mountConfigs);
+  }
+
+  async startMountConfig(req: { id: string }): Promise<MountRecord> {
+    await sleep(480);
+    const cfg = this.state.mountConfigs.find((c) => c.id === req.id);
+    if (!cfg) throw new ApiError('not-found', 'That mount configuration no longer exists.');
+    const live = this.state.mounts.find((m) => m.configId === cfg.id || m.scope === cfg.scope);
+    if (live) return clone(live);
+    const suggestion = this.mountSuggestionInternal({ scope: cfg.scope, mode: cfg.mode });
+    this.state.seq += 1;
+    const record: MountRecord = {
+      id: `mnt-${this.state.seq}`,
+      scope: cfg.scope,
+      scopeName: cfg.scopeName,
+      mode: cfg.mode,
+      location: cfg.target || suggestion.location,
+      pid: 4800 + (this.state.seq % 600),
+      startedAt: new Date().toISOString(),
+      status: 'live',
+      configId: cfg.id,
+    };
+    if (cfg.mode === 'webdav') {
+      record.username = 'skyfiles';
+      record.token = `sf_dav_${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
+    }
+    this.state.mounts.push(record);
+    return clone(record);
+  }
+
+  async updateMountConfig(req: { id: string; mode: MountMode; location?: string }): Promise<MountConfig> {
+    await sleep(320);
+    const cfg = this.state.mountConfigs.find((c) => c.id === req.id);
+    if (!cfg) throw new ApiError('not-found', 'That mount configuration no longer exists.');
+    if (this.state.mounts.some((m) => m.configId === cfg.id)) {
+      throw new ApiError('conflict', 'Unmount this mount before editing its configuration.');
+    }
+    const suggestion = this.mountSuggestionInternal({ scope: cfg.scope, mode: req.mode, location: req.location });
+    cfg.mode = suggestion.resolvedMode;
+    if (suggestion.resolvedMode === 'fuse') cfg.target = (req.location || suggestion.location).trim();
+    else cfg.target = undefined;
+    cfg.updatedAt = new Date().toISOString();
+    return clone(cfg);
+  }
+
+  async deleteMountConfig(req: { id: string }): Promise<void> {
+    await sleep(320);
+    const cfg = this.state.mountConfigs.find((c) => c.id === req.id);
+    if (!cfg) throw new ApiError('not-found', 'That mount configuration no longer exists.');
+    if (this.state.mounts.some((m) => m.configId === cfg.id)) {
+      throw new ApiError('conflict', 'Unmount this mount before deleting its configuration.');
+    }
+    this.state.mountConfigs = this.state.mountConfigs.filter((c) => c.id !== cfg.id);
   }
 
   /* ------------------------------ transfers ------------------------ */
@@ -1075,7 +1176,14 @@ _This is sample content created by the browser demo. No data left this tab._
       if (ra < 99) return (b.updatedAt || '').localeCompare(a.updatedAt || '');
       return (b.finishedAt || b.updatedAt || '').localeCompare(a.finishedAt || a.updatedAt || '');
     });
-    return clone(limit && limit > 0 ? sorted.slice(0, limit) : sorted);
+    const rows = (limit && limit > 0 ? sorted.slice(0, limit) : sorted).map((t) => ({
+      ...t,
+      resumable:
+        (t.status === 'failed' || t.status === 'canceled') &&
+        t.transferredBytes > 0 &&
+        t.transferredBytes < t.totalBytes,
+    }));
+    return clone(rows);
   }
 
   async getTransferSummary(): Promise<TransferSummary> {
@@ -1113,6 +1221,62 @@ _This is sample content created by the browser demo. No data left this tab._
     this.state.transfers = this.state.transfers.filter(isActiveTransfer);
   }
 
+  private transferById(id: string): TransferRecord {
+    const t = this.state.transfers.find((x) => x.id === id);
+    if (!t) throw new ApiError('not-found', 'That transfer no longer exists.');
+    return t;
+  }
+
+  async pauseTransfer(req: { id: string }): Promise<void> {
+    await sleep(160);
+    const t = this.transferById(req.id);
+    if (t.status !== 'running' && t.status !== 'verifying' && t.status !== 'queued') {
+      throw new ApiError('conflict', `Can’t pause a ${t.status} transfer.`);
+    }
+    t.status = 'paused';
+    t.bytesPerSecond = 0;
+    t.updatedAt = new Date().toISOString();
+    delete this.state.transferSpeeds[t.id];
+  }
+
+  async resumeTransfer(req: { id: string }): Promise<void> {
+    await sleep(200);
+    const t = this.transferById(req.id);
+    if (t.status !== 'paused') {
+      throw new ApiError('conflict', `Can’t resume a ${t.status} transfer.`);
+    }
+    t.status = 'running';
+    t.updatedAt = new Date().toISOString();
+    this.state.transferSpeeds[t.id] = MB(1.5);
+  }
+
+  async retryTransfer(req: { id: string; restart: boolean }): Promise<void> {
+    await sleep(240);
+    const t = this.transferById(req.id);
+    if (t.status !== 'failed' && t.status !== 'canceled') {
+      throw new ApiError('conflict', `Can’t retry a ${t.status} transfer.`);
+    }
+    if (req.restart) t.transferredBytes = 0;
+    t.status = 'running';
+    t.error = undefined;
+    t.finishedAt = undefined;
+    t.updatedAt = new Date().toISOString();
+    this.state.transferSpeeds[t.id] = MB(1.5);
+  }
+
+  async cancelTransfer(req: { id: string }): Promise<void> {
+    await sleep(220);
+    const t = this.transferById(req.id);
+    if (!isActiveTransfer(t)) {
+      throw new ApiError('conflict', `Can’t stop a ${t.status} transfer.`);
+    }
+    t.status = 'canceled';
+    t.bytesPerSecond = 0;
+    t.finishedAt = new Date().toISOString();
+    t.updatedAt = t.finishedAt;
+    delete this.state.transferSpeeds[t.id];
+  }
+
   /* ---------------------------- data lifecycle --------------------- */
 
   async removeLocalData(): Promise<void> {
@@ -1136,6 +1300,7 @@ _This is sample content created by the browser demo. No data left this tab._
       files: [],
       recent: [],
       mounts: [],
+      mountConfigs: [],
       transfers: [],
       transferSpeeds: {},
       transferLastTick: Date.now(),

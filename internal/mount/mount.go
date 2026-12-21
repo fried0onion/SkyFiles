@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fried0onion/SkyFiles/internal/config"
 	"github.com/fried0onion/SkyFiles/internal/debuglog"
 	"github.com/fried0onion/SkyFiles/internal/model"
 	"github.com/fried0onion/SkyFiles/internal/ops"
@@ -170,7 +171,208 @@ func (m *Manager) Mount(ctx context.Context, scope, mode, target string) (model.
 		return model.MountRecord{}, fmt.Errorf("%w: mount manager is shut down", model.ErrUnavailable)
 	}
 	m.mu.Unlock()
+
+	// Persist the setup as a reusable mount configuration (one per scope)
+	// so the mount can be restarted later without re-entering settings.
+	// A save failure must not fail an otherwise healthy mount.
+	if st := m.store(); st != nil {
+		target := ""
+		if rec.Mode == "fuse" {
+			target = rec.Location
+		}
+		if cfg, err := st.SaveMountConfig(model.MountConfig{
+			Scope:     resolvedScope,
+			ScopeName: scopeName,
+			Mode:      rec.Mode,
+			Target:    target,
+		}); err == nil {
+			rec.ConfigID = cfg.ID
+			m.mu.Lock()
+			if am := m.mounts[rec.ID]; am != nil {
+				am.record.ConfigID = cfg.ID
+			}
+			m.mu.Unlock()
+		} else {
+			debuglog.Warnf("mount", "save mount config failed scope=%s err=%v", resolvedScope, err)
+		}
+	}
 	return rec, nil
+}
+
+func (m *Manager) store() *config.Store {
+	if m.engine == nil {
+		return nil
+	}
+	return m.engine.Store()
+}
+
+// Configs returns the saved mount configurations (one per scope).
+func (m *Manager) Configs() []model.MountConfig {
+	st := m.store()
+	if st == nil {
+		return []model.MountConfig{}
+	}
+	return st.MountConfigs()
+}
+
+// StartConfig mounts the scope saved in the given mount configuration.
+// If that configuration is already live, its record is returned as-is.
+func (m *Manager) StartConfig(ctx context.Context, configID string) (model.MountRecord, error) {
+	st := m.store()
+	if st == nil {
+		return model.MountRecord{}, fmt.Errorf("%w: mount manager has no config store", model.ErrUnavailable)
+	}
+	cfg, ok := st.MountConfig(configID)
+	if !ok {
+		return model.MountRecord{}, fmt.Errorf("%w: no mount configuration %q", model.ErrNotFound, configID)
+	}
+	m.mu.Lock()
+	m.reconcileLocked()
+	for _, am := range m.mounts {
+		if am.record.ConfigID == configID {
+			rec := am.record
+			m.mu.Unlock()
+			return rec, nil
+		}
+	}
+	m.mu.Unlock()
+	return m.Mount(ctx, cfg.Scope, cfg.Mode, cfg.Target)
+}
+
+// EnsureAccountMounted mounts an account unless it is already covered by
+// a live mount. Drives are mounted by default: files hydrate on demand, so
+// there is no reason to make the user mount a cloud before it works.
+func (m *Manager) EnsureAccountMounted(ctx context.Context, accountID string) error {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	m.reconcileLocked()
+	for _, am := range m.mounts {
+		if am.scope == accountID {
+			m.mu.Unlock()
+			return nil
+		}
+	}
+	m.mu.Unlock()
+	if st := m.store(); st != nil {
+		if cfg, ok := st.MountConfigByScope(accountID); ok {
+			_, err := m.StartConfig(ctx, cfg.ID)
+			return err
+		}
+	}
+	_, err := m.Mount(ctx, accountID, "auto", "")
+	return err
+}
+
+// EnsureDefaultMounts restores the default mounted state at startup: one
+// mount per cloud. Every saved per-account configuration is started, and
+// any account without one gets a fresh mount (and configuration). A legacy
+// combined "all" configuration is left dormant — mounts are per cloud.
+func (m *Manager) EnsureDefaultMounts(ctx context.Context) {
+	st := m.store()
+	if st == nil || m.engine == nil {
+		return
+	}
+	liveScopes := map[string]bool{}
+	for _, rec := range m.List() {
+		liveScopes[rec.Scope] = true
+	}
+	configured := map[string]bool{}
+	for _, cfg := range m.Configs() {
+		if cfg.Scope == "all" {
+			continue
+		}
+		configured[cfg.Scope] = true
+		if liveScopes[cfg.Scope] {
+			continue
+		}
+		if _, err := m.StartConfig(ctx, cfg.ID); err != nil {
+			debuglog.Warnf("mount", "restore mount config failed id=%s scope=%s err=%v", cfg.ID, cfg.Scope, err)
+		}
+	}
+	for _, acc := range st.Accounts() {
+		if liveScopes[acc.ID] || configured[acc.ID] {
+			continue
+		}
+		if _, err := m.Mount(ctx, acc.ID, "auto", ""); err != nil {
+			debuglog.Warnf("mount", "default mount failed account=%s err=%v", acc.ID, err)
+		}
+	}
+}
+
+// UpdateConfig changes a saved mount configuration's mode/target. It
+// refuses while that configuration is mounted — unmount first, like
+// DeleteConfig. Mode "auto" keeps the previously resolved mode so a later
+// start does not silently flip drivers.
+func (m *Manager) UpdateConfig(_ context.Context, configID, mode, target string) (model.MountConfig, error) {
+	st := m.store()
+	if st == nil {
+		return model.MountConfig{}, fmt.Errorf("%w: mount manager has no config store", model.ErrUnavailable)
+	}
+	cfg, ok := st.MountConfig(configID)
+	if !ok {
+		return model.MountConfig{}, fmt.Errorf("%w: no mount configuration %q", model.ErrNotFound, configID)
+	}
+	m.mu.Lock()
+	m.reconcileLocked()
+	for _, am := range m.mounts {
+		if am.record.ConfigID == configID {
+			m.mu.Unlock()
+			return model.MountConfig{}, fmt.Errorf("%w: unmount %q before editing its mount configuration", model.ErrConflict, am.record.ScopeName)
+		}
+	}
+	m.mu.Unlock()
+
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	switch mode {
+	case "auto", "":
+		// Keep the resolved mode already saved.
+		mode = cfg.Mode
+	case "fuse", "webdav":
+	default:
+		return model.MountConfig{}, fmt.Errorf("invalid mount mode %q (expected auto, fuse or webdav)", mode)
+	}
+	if mode == "webdav" {
+		target = ""
+	} else if strings.TrimSpace(target) == "" {
+		target = cfg.Target
+	}
+	cfg.Mode = mode
+	cfg.Target = target
+	saved, err := st.SaveMountConfig(cfg)
+	if err != nil {
+		return model.MountConfig{}, err
+	}
+	debuglog.Logf("mount", "mount config updated id=%s scope=%s mode=%s target=%s", saved.ID, saved.Scope, saved.Mode, saved.Target)
+	return saved, nil
+}
+
+// DeleteConfig removes a saved mount configuration. It refuses while the
+// configuration is mounted — unmount first — and never touches cloud files.
+func (m *Manager) DeleteConfig(_ context.Context, configID string) error {
+	m.mu.Lock()
+	m.reconcileLocked()
+	for _, am := range m.mounts {
+		if am.record.ConfigID == configID || am.record.ID == configID {
+			m.mu.Unlock()
+			return fmt.Errorf("%w: unmount %q before deleting its mount configuration", model.ErrConflict, am.record.ScopeName)
+		}
+	}
+	m.mu.Unlock()
+	st := m.store()
+	if st == nil {
+		return fmt.Errorf("%w: mount manager has no config store", model.ErrUnavailable)
+	}
+	deleted, err := st.DeleteMountConfig(configID)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return fmt.Errorf("%w: no mount configuration %q", model.ErrNotFound, configID)
+	}
+	return nil
 }
 
 func (m *Manager) resolveScope(scope string) (resolvedScope, name string, err error) {

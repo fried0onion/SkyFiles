@@ -387,6 +387,12 @@
 
 .thumb--bitmap img {
   object-fit: cover;
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+
+.thumb--bitmap.is-loaded img {
+  opacity: 1;
 }
 
 .select-mark {
@@ -403,6 +409,53 @@
   background: var(--accent-solid);
   box-shadow: 0 2px 6px rgba(6, 20, 50, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
   animation: popIn 160ms ease;
+}
+
+/* Selection-mode checkbox (grid cards: overlaid on the thumbnail;
+   list rows: inline before the glyph). Clicks bubble to the item,
+   which toggles in select mode. */
+.select-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  color: #fff;
+  background: color-mix(in srgb, var(--card-solid) 88%, transparent);
+  border: 1.5px solid var(--border-strong);
+  box-shadow: 0 2px 6px rgba(6, 20, 50, 0.25);
+  backdrop-filter: blur(4px);
+}
+
+.select-check.is-checked {
+  background: var(--accent-solid);
+  border-color: transparent;
+  box-shadow: 0 2px 6px rgba(6, 20, 50, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  animation: popIn 160ms ease;
+}
+
+.select-check--row {
+  position: static;
+  flex-shrink: 0;
+}
+
+/* Static operations bar in its idle (nothing selected) state. */
+.selection-bar.is-idle {
+  opacity: 0.55;
+  box-shadow: var(--shadow-1);
+}
+
+.selection-bar.is-idle .selection-pill {
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  color: var(--text-2);
+}
+
+.selection-bar.is-idle .selection-label {
+  color: var(--text-2);
 }
 
 .thumb-duration {
@@ -593,8 +646,30 @@
   flex-direction: column;
 }
 
+.file-grid,
+.file-list {
+  animation: viewIn 200ms var(--ease-out);
+}
+
+.file-card.is-exiting {
+  opacity: 0;
+  transform: scale(0.94) translateY(4px);
+  filter: blur(2px);
+  transition: opacity 260ms ease-in, transform 260ms ease-in, filter 260ms ease-in;
+  pointer-events: none;
+}
+
+.file-row.is-exiting {
+  height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: height 280ms var(--ease-out), padding 280ms var(--ease-out), opacity 200ms ease-in;
+  pointer-events: none;
+}
+
 .file-row {
-  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 84px 112px minmax(104px, 158px) 34px;
   align-items: center;
@@ -602,7 +677,7 @@
   height: 48px;
   padding: 0 7px 0 9px;
   border-radius: 10px;
-  transition: background 130ms ease;
+  transition: background 130ms ease, height 280ms var(--ease-out), padding 280ms var(--ease-out), opacity 200ms ease-in;
 }
 
 .file-list-head {
@@ -1405,6 +1480,32 @@
   box-shadow: 0 18px 44px -24px rgba(4, 14, 36, 0.5), var(--sheen);
 }
 
+/* Pane collapse: width animates to 0 on close (mirrors inspectorIn on
+   open); visibility flips after the transition so focus/AT drop it.
+   The visibility delay lives only on .is-closed (the destination state),
+   so reopening becomes visible immediately. */
+.inspector {
+  transition:
+    width 240ms var(--ease-out),
+    opacity 180ms ease,
+    visibility 0s linear 0s;
+}
+
+.inspector.is-closed {
+  width: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    width 240ms var(--ease-out),
+    opacity 180ms ease,
+    visibility 0s linear 240ms;
+}
+
+.inspector.is-closed > * {
+  min-width: var(--inspector-w);
+}
+
 .inspector-head {
   display: flex;
   align-items: center;
@@ -1415,6 +1516,7 @@
 }
 
 .inspector-tabs {
+  position: relative;
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -1436,11 +1538,15 @@
   color: var(--text);
 }
 
+.insp-tab {
+  position: relative;
+  z-index: 1;
+}
+
 .insp-tab.is-active {
-  background: var(--seg-active-bg);
+  background: transparent;
   color: var(--text);
   font-weight: 630;
-  box-shadow: var(--shadow-1), var(--sheen-soft);
 }
 
 .inspector-body {
@@ -2151,4 +2257,19 @@
   .foot-note {
     display: none;
   }
+}
+
+.open-with-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.open-with-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 80;
+  min-width: 190px;
+  transform-origin: 90% 0;
+  animation: menuIn 160ms var(--ease-out);
 }

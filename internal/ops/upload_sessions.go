@@ -341,13 +341,26 @@ func (e *Engine) UploadLocalPath(ctx context.Context, localPath, unifiedPath str
 	if err != nil {
 		return nil, model.RemoteFile{}, err
 	}
+	actID := e.ensureUploadActivity(sess)
+	if err := e.transfers.SetUploadSourcePath(sess.ID, src); err != nil {
+		debuglog.Warnf("upload", "record source path failed id=%s err=%v", sess.ID, err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctl := e.registerTransferControl(actID, cancel)
+	defer e.unregisterTransferControl(actID)
 	offset := sess.Received
 	buf := make([]byte, localUploadChunkSize)
 	for offset < size {
+		if err := waitWhilePaused(ctx, ctl); err != nil {
+			_ = f.Close()
+			e.activity.Cancel(actID)
+			return nil, model.RemoteFile{}, err
+		}
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			e.activity.Fail(e.ensureUploadActivity(sess), ctx.Err().Error())
+			e.activity.Cancel(actID)
 			return nil, model.RemoteFile{}, ctx.Err()
 		default:
 		}

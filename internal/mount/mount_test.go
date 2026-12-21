@@ -385,3 +385,55 @@ func TestShutdownUnmountsAll(t *testing.T) {
 		t.Error("expected mount after shutdown to fail")
 	}
 }
+
+// Mounting saves a reusable configuration: unmount keeps it, deleting it
+// is refused while live and succeeds once unmounted.
+func TestMountConfigLifecycle(t *testing.T) {
+	_, mm, acc, _ := testEnv(t)
+	ctx := testCtx(t)
+
+	rec, err := mm.Mount(ctx, acc.ID, "webdav", "")
+	if err != nil {
+		t.Fatalf("mount: %v", err)
+	}
+	if rec.ConfigID == "" {
+		t.Fatal("mounted record has no ConfigID")
+	}
+	cfgs := mm.Configs()
+	if len(cfgs) != 1 || cfgs[0].Scope != acc.ID || cfgs[0].ID != rec.ConfigID {
+		t.Fatalf("Configs() = %+v, want one for scope %s id %s", cfgs, acc.ID, rec.ConfigID)
+	}
+	if err := mm.DeleteConfig(ctx, rec.ConfigID); err == nil {
+		t.Fatal("DeleteConfig while mounted succeeded, want refusal")
+	}
+
+	if err := mm.Unmount(ctx, rec.ID); err != nil {
+		t.Fatalf("unmount: %v", err)
+	}
+	if got := mm.List(); len(got) != 0 {
+		t.Fatalf("List() after unmount = %+v", got)
+	}
+	if got := mm.Configs(); len(got) != 1 {
+		t.Fatalf("Configs() after unmount = %+v, want config kept", got)
+	}
+
+	rec2, err := mm.StartConfig(ctx, rec.ConfigID)
+	if err != nil {
+		t.Fatalf("start config: %v", err)
+	}
+	if rec2.ConfigID != rec.ConfigID || len(mm.List()) != 1 {
+		t.Fatalf("remounted record = %+v, want same config live", rec2)
+	}
+	if err := mm.Unmount(ctx, rec2.ID); err != nil {
+		t.Fatalf("unmount 2: %v", err)
+	}
+	if err := mm.DeleteConfig(ctx, rec.ConfigID); err != nil {
+		t.Fatalf("delete config: %v", err)
+	}
+	if got := mm.Configs(); len(got) != 0 {
+		t.Fatalf("Configs() after delete = %+v", got)
+	}
+	if _, err := mm.StartConfig(ctx, rec.ConfigID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("start deleted config err = %v, want ErrNotFound", err)
+	}
+}

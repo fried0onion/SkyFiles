@@ -24,6 +24,7 @@ import {
   type AddAccountRequest,
   type CacheStats,
   type CreateMountRequest,
+  type MountConfig,
   type MountMode,
   type MountRecord,
   type PlatformInfo,
@@ -71,7 +72,11 @@ export interface Toast {
 
 export type ModalState =
   | { type: 'addCloud' }
-  | { type: 'mount'; scope?: string; mode?: MountMode }
+  | { type: 'mount'; scope?: string; mode?: MountMode; configId?: string }
+  | { type: 'mountConfirm'; config: MountConfig }
+  | { type: 'unmountMount'; mount: MountRecord }
+  | { type: 'deleteMountConfig'; config: MountConfig }
+  | { type: 'mountInfo'; mount?: MountRecord; config?: MountConfig }
   | { type: 'newFolder' }
   | { type: 'rename'; file: RemoteFile }
   | { type: 'delete'; files: RemoteFile[] }
@@ -88,7 +93,7 @@ export interface ContextMenuState {
 export type InspectorTab = 'details' | 'activity' | 'transfers';
 export type SortDir = 'asc' | 'desc';
 
-const VIEWS: ViewName[] = ['files', 'favorites', 'recent', 'mounts', 'settings'];
+const VIEWS: ViewName[] = ['files', 'favorites', 'recent', 'mounts', 'transfers', 'settings'];
 const ROOT: NavLocation = { view: 'files', accountId: null, path: '/' };
 const MIN_NAV_DELAY = 230;
 
@@ -144,6 +149,7 @@ export interface AppContextValue {
   providers: ProviderSpec[];
   accounts: Account[];
   mounts: MountRecord[];
+  mountConfigs: MountConfig[];
   stats: CacheStats | null;
   favorites: RemoteFile[];
   recent: RecentItem[];
@@ -173,9 +179,13 @@ export interface AppContextValue {
   viewMode: ViewMode;
   sortKey: SortKey;
   sortDir: SortDir;
+  sidebarCollapsed: boolean;
+  toggleSidebar(): void;
 
   /* selection & inspector */
   selectedKeys: string[];
+  selectMode: boolean;
+  exitingKeys: string[];
   selectedFiles: RemoteFile[];
   primaryFile: RemoteFile | null;
   inspectorOpen: boolean;
@@ -209,11 +219,14 @@ export interface AppContextValue {
 
   /* selection & overlays */
   selectFile(file: RemoteFile, opts?: { toggle?: boolean }): void;
+  setSelectMode(mode: boolean): void;
+  toggleSelectMode(): void;
   clearSelection(): void;
   openContextMenu(file: RemoteFile, x: number, y: number): void;
   closeContextMenu(): void;
   openModal(modal: ModalState): void;
   closeModal(): void;
+  modalExiting: boolean;
   setPaletteOpen(open: boolean): void;
   toggleInspector(): void;
   setInspectorOpen(open: boolean): void;
@@ -226,7 +239,8 @@ export interface AppContextValue {
   /* file actions */
   openItem(file: RemoteFile): void;
   revealFile(file: RemoteFile): void;
-  openExternally(file: RemoteFile, mode: 'open' | 'edit'): Promise<void>;
+  openExternally(file: RemoteFile, mode: 'open' | 'edit', app?: string): Promise<void>;
+  previewFile(file: RemoteFile): void;
   openLightbox(file: RemoteFile): void;
   toggleFavorite(file: RemoteFile): Promise<void>;
   toggleFavoriteSelection(): Promise<void>;
@@ -250,8 +264,15 @@ export interface AppContextValue {
   /* mounts & maintenance */
   mountAll(): Promise<void>;
   unmountMount(id: string): Promise<void>;
+  startMountConfig(id: string): Promise<void>;
+  deleteMountConfig(id: string): Promise<void>;
+  updateMountConfig(id: string, req: { mode: MountMode; location?: string }): Promise<void>;
   clearRecent(): Promise<void>;
   clearTransferHistory(): Promise<void>;
+  pauseTransfer(id: string): Promise<void>;
+  resumeTransfer(id: string): Promise<void>;
+  cancelTransfer(id: string): Promise<void>;
+  retryTransfer(id: string, restart: boolean): Promise<void>;
   clearCache(kind: 'thumbnails' | 'content' | 'all'): Promise<void>;
   removeLocalData(): Promise<void>;
 }
@@ -284,6 +305,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(
     () => bootQuery.theme ?? bootPrefs.theme ?? 'system',
   );
+  // Icon-only sidebar; open by default, choice persisted with the other UI prefs.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => bootPrefs.sidebarCollapsed ?? false,
+  );
   const [systemDark, setSystemDark] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -297,6 +322,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [providers, setProviders] = useState<ProviderSpec[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mounts, setMounts] = useState<MountRecord[]>([]);
+  const [mountConfigs, setMountConfigs] = useState<MountConfig[]>([]);
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [favorites, setFavorites] = useState<RemoteFile[]>([]);
   const [recent, setRecent] = useState<RecentItem[]>([]);
@@ -333,6 +359,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ---------------- selection & overlays ---------------- */
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  // Explicit multi-select mode (toolbar "Select" button): while on, item
+  // clicks toggle instead of replacing the selection, and items show
+  // checkboxes. Leaving the mode clears the selection.
+  const [selectMode, setSelectModeState] = useState(false);
+  // Keys currently playing their delete-collapse animation (see
+  // deleteFiles); FileCard/FileListRow fold themselves while listed.
+  const [exitingKeys, setExitingKeys] = useState<string[]>([]);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= 1100,
   );
@@ -340,6 +373,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
   const [modal, setModal] = useState<ModalState>(null);
+  const [modalExiting, setModalExiting] = useState(false);
+  const modalCloseTimer = useRef<number | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -367,8 +402,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     root.setAttribute('data-platform', skin);
     root.setAttribute('data-theme', resolvedTheme);
     root.setAttribute('data-transparency', transparencyOn ? 'on' : 'off');
-    writeUiPrefs({ platform: skin, theme: themeMode, transparency: transparencyOn });
-  }, [skin, resolvedTheme, transparencyOn, themeMode]);
+    writeUiPrefs({ platform: skin, theme: themeMode, transparency: transparencyOn, sidebarCollapsed });
+  }, [skin, resolvedTheme, transparencyOn, themeMode, sidebarCollapsed]);
 
   /* ---------------------------------------------------------------- */
   /* Toasts                                                           */
@@ -466,15 +501,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = async (targetOverride?: NavLocation): Promise<void> => {
     const target = targetOverride ?? locRef.current;
-    const [accs, mnts, st, favs, rec] = await Promise.all([
+    const [accs, mnts, cfgs, st, favs, rec] = await Promise.all([
       api.listAccounts(),
       api.listMounts(),
+      api.listMountConfigs(),
       api.getCacheStats(),
       api.listFavorites(),
       api.listRecent(),
     ]);
     setAccounts(accs);
     setMounts(mnts);
+    setMountConfigs(cfgs);
     setStats(st);
     setFavorites(favs);
     setRecent(rec);
@@ -688,28 +725,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const selectFile = (file: RemoteFile, opts: { toggle?: boolean } = {}): void => {
     const key = fileKey(file);
     setContextMenu(null);
-    if (opts.toggle) {
+    if (opts.toggle || selectMode) {
       setSelectedKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
     } else {
       setSelectedKeys([key]);
     }
   };
 
+  const setSelectMode = (mode: boolean): void => {
+    setSelectModeState(mode);
+    if (!mode) setSelectedKeys([]);
+  };
+
+  const toggleSelectMode = (): void => {
+    if (selectMode) setSelectedKeys([]);
+    setSelectModeState(!selectMode);
+  };
+
   const clearSelection = (): void => setSelectedKeys([]);
 
   const openContextMenu = (file: RemoteFile, x: number, y: number): void => {
     const key = fileKey(file);
-    setSelectedKeys((prev) => (prev.includes(key) ? prev : [key]));
+    // In select mode, right-clicking adds to the multi-selection instead
+    // of collapsing it to the clicked item.
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev : selectMode ? [...prev, key] : [key],
+    );
     setContextMenu({ x, y, file });
   };
 
   const closeContextMenu = (): void => setContextMenu(null);
 
   const openModal = (next: ModalState): void => {
+    if (modalCloseTimer.current !== null) {
+      window.clearTimeout(modalCloseTimer.current);
+      modalCloseTimer.current = null;
+    }
+    setModalExiting(false);
     setContextMenu(null);
     setModal(next);
   };
-  const closeModal = (): void => setModal(null);
+  // Animated close: keep the dialog mounted ~180ms in its exit state so
+  // Modal can play modalOut; programmatic setModal(null) paths (e.g.
+  // success flows) still close instantly by design.
+  const closeModal = (): void => {
+    if (modalCloseTimer.current !== null) return;
+    setModalExiting(true);
+    modalCloseTimer.current = window.setTimeout(() => {
+      modalCloseTimer.current = null;
+      setModal(null);
+      setModalExiting(false);
+    }, 190);
+  };
   const setPaletteOpenSafe = (open: boolean): void => {
     setPaletteOpen(open);
     if (open) setContextMenu(null);
@@ -730,18 +797,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       navigate({ view: 'files', accountId: file.accountId, path: file.path });
       return;
     }
-    const key = fileKey(file);
-    // Double-click opens the in-app viewer for every file: video player,
-    // image lightbox, text/code reader, inline PDF/audio, or the generic
-    // preview with download for everything else. Previously only video
-    // opened anything and every other file just selected itself.
-    setSelectedKeys([key]);
-    setInspectorOpen(true);
-    setInspectorTab('details');
+    // Opening a file launches the OS default app for its type (via a
+    // verified local copy). Space / Preview stays in-app.
+    setSelectedKeys([fileKey(file)]);
+    setContextMenu(null);
+    void openExternally(file, 'open');
+  };
+
+  const previewFile = (file: RemoteFile): void => {
+    if (file.isDir || selectedKeys.length > 1) return;
+    setSelectedKeys([fileKey(file)]);
     setContextMenu(null);
     setModal({ type: 'lightbox', file });
     void api
-      .recordRecent({ accountId: file.accountId, path: file.path, action: 'opened' })
+      .recordRecent({ accountId: file.accountId, path: file.path, action: 'previewed' })
       .then(() => api.listRecent())
       .then(setRecent)
       .catch(() => undefined);
@@ -899,26 +968,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (firstError) toastError(firstError, 'Some files were skipped');
   };
 
-  const openExternally = async (file: RemoteFile, mode: 'open' | 'edit'): Promise<void> => {
+  const openExternally = async (file: RemoteFile, mode: 'open' | 'edit', app?: string): Promise<void> => {
     try {
-      const res = await api.openFile({ accountId: file.accountId, path: file.path, mode });
+      const res = await api.openFile({ accountId: file.accountId, path: file.path, mode, app });
       await refreshAll();
-      if (mode === 'open') {
-        // "Open" must actually open something: show the in-app viewer
-        // instead of only toasting that the file was opened elsewhere.
-        setModal({ type: 'lightbox', file });
-        return;
-      }
-      pushToast('success', 'Editing in SkyFiles', res.message ?? undefined);
+      pushToast('success', res.message ?? `Opened “${file.name}”`);
     } catch (err) {
-      toastError(err, mode === 'edit' ? 'Editing unavailable' : 'Couldn’t open file');
+      toastError(err, mode === 'edit' ? 'Couldn’t open for editing' : 'Couldn’t open file');
     }
   };
 
   const openLightbox = (file: RemoteFile): void => {
     setModal({ type: 'lightbox', file });
     void api
-      .recordRecent({ accountId: file.accountId, path: file.path, action: 'opened' })
+      .recordRecent({ accountId: file.accountId, path: file.path, action: 'previewed' })
       .then(() => api.listRecent())
       .then(setRecent)
       .catch(() => undefined);
@@ -1020,15 +1083,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteFiles = async (targets: RemoteFile[]): Promise<void> => {
+    // Fold first, delete second: items play their collapse while the
+    // sequential deletes run, instead of teleporting away on refresh.
+    setExitingKeys(targets.map((f) => fileKey(f)));
     try {
+      await sleep(280);
       for (const f of targets) {
         await api.deleteFile({ accountId: f.accountId, path: f.path });
       }
     } catch (err) {
+      setExitingKeys([]);
       await refreshAll();
       throw err;
     }
     await refreshAll();
+    setExitingKeys([]);
     setModal(null);
     setSelectedKeys([]);
     pushToast(
@@ -1063,19 +1132,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Throws on failure so confirmation dialogs can surface the error inline.
   const unmountMount = async (id: string): Promise<void> => {
     const mount = mounts.find((m) => m.id === id);
-    try {
-      await api.removeMount({ id });
-      await refreshAll();
-      pushToast(
-        'info',
-        `Unmounted “${mount?.scopeName ?? 'drive'}”`,
-        'The drive was ejected. Cached files stay in the local cache until you clear it.',
-      );
-    } catch (err) {
-      toastError(err, 'Couldn’t unmount');
-    }
+    await api.unmountMount({ id });
+    await refreshAll();
+    setModal(null);
+    pushToast(
+      'info',
+      `Unmounted “${mount?.scopeName ?? 'drive'}”`,
+      'The drive was ejected and its mount configuration kept — mount it again any time. Cached files stay in the local cache until you clear it.',
+    );
+  };
+
+  // Throws on failure so the confirmation dialog can surface the error inline.
+  const startMountConfig = async (id: string): Promise<void> => {
+    const rec = await api.startMountConfig({ id });
+    await refreshAll();
+    setModal(null);
+    pushToast(
+      'success',
+      `Mounted “${rec.scopeName}”`,
+      rec.mode === 'fuse' ? `Available at ${rec.location}` : `Serving WebDAV at ${rec.location}`,
+    );
+  };
+
+  // Throws on failure so confirmation dialogs can surface the error inline.
+  const deleteMountConfig = async (id: string): Promise<void> => {
+    const cfg = mountConfigs.find((c) => c.id === id);
+    await api.deleteMountConfig({ id });
+    await refreshAll();
+    setModal(null);
+    pushToast(
+      'success',
+      'Mount configuration deleted',
+      `The local mount setup for “${cfg?.scopeName ?? 'this cloud'}” was removed. Its cloud files were not touched.`,
+    );
+  };
+
+  const updateMountConfig = async (id: string, req: { mode: MountMode; location?: string }): Promise<void> => {
+    await api.updateMountConfig({ id, mode: req.mode, location: req.location });
+    await refreshAll();
+    setModal(null);
+    pushToast('success', 'Mount configuration updated', 'The saved setup now uses the new mode.');
   };
 
   const clearRecent = async (): Promise<void> => {
@@ -1086,6 +1185,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pushToast('success', 'Recent activity cleared', 'Files themselves were not changed.');
     } catch (err) {
       toastError(err);
+    }
+  };
+
+  const refreshTransfersNow = async (): Promise<void> => {
+    const [list, summary] = await Promise.all([api.listTransfers(80), api.getTransferSummary()]);
+    setTransfers(list);
+    setTransferSummary(summary);
+  };
+
+  const pauseTransfer = async (id: string): Promise<void> => {
+    try {
+      await api.pauseTransfer({ id });
+      await refreshTransfersNow();
+    } catch (err) {
+      toastError(err, 'Couldn’t pause transfer');
+    }
+  };
+
+  const resumeTransfer = async (id: string): Promise<void> => {
+    try {
+      await api.resumeTransfer({ id });
+      await refreshTransfersNow();
+    } catch (err) {
+      toastError(err, 'Couldn’t resume transfer');
+    }
+  };
+
+  const cancelTransfer = async (id: string): Promise<void> => {
+    try {
+      await api.cancelTransfer({ id });
+      await refreshTransfersNow();
+    } catch (err) {
+      toastError(err, 'Couldn’t stop transfer');
+    }
+  };
+
+  const retryTransfer = async (id: string, restart: boolean): Promise<void> => {
+    try {
+      await api.retryTransfer({ id, restart });
+      await refreshTransfersNow();
+    } catch (err) {
+      toastError(err, restart ? 'Couldn’t restart transfer' : 'Couldn’t resume transfer');
     }
   };
 
@@ -1155,14 +1296,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (devTools) syncQueryParams(skin, themeMode === 'system' ? null : themeMode, nextOn);
   };
 
+  const toggleSidebar = (): void => setSidebarCollapsed((v) => !v);
+
   const removeLocalData = async (): Promise<void> => {
     try {
       await api.removeLocalData();
-      const [nextSettings, nextStats, accs, mnts, favs, rec] = await Promise.all([
+      const [nextSettings, nextStats, accs, mnts, cfgs, favs, rec] = await Promise.all([
         api.getSettings(),
         api.getCacheStats(),
         api.listAccounts(),
         api.listMounts(),
+        api.listMountConfigs(),
         api.listFavorites(),
         api.listRecent(),
       ]);
@@ -1173,6 +1317,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setStats(nextStats);
       setAccounts(accs);
       setMounts(mnts);
+      setMountConfigs(cfgs);
       setFavorites(favs);
       setRecent(rec);
       setFiles([]);
@@ -1208,13 +1353,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
-        const [info, settingsRes, providerRes, accountsRes, mountsRes, statsRes, favsRes, recRes] =
+        const [info, settingsRes, providerRes, accountsRes, mountsRes, mountCfgsRes, statsRes, favsRes, recRes] =
           await Promise.all([
             api.getPlatformInfo(),
             api.getSettings(),
             api.listProviders(),
             api.listAccounts(),
             api.listMounts(),
+            api.listMountConfigs(),
             api.getCacheStats(),
             api.listFavorites(),
             api.listRecent(),
@@ -1285,6 +1431,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setProviders(providerRes);
         setAccounts(accountsRes);
         setMounts(mountsRes);
+        setMountConfigs(mountCfgsRes);
         setStats(nextStats);
         setFavorites(favsRes);
         setRecent(recRes);
@@ -1376,6 +1523,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     providers,
     accounts,
     mounts,
+    mountConfigs,
     stats,
     favorites,
     recent,
@@ -1399,13 +1547,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     viewMode,
     sortKey,
     sortDir,
+    sidebarCollapsed,
+    toggleSidebar,
     selectedKeys,
+    selectMode,
+    exitingKeys,
     selectedFiles,
     primaryFile,
     inspectorOpen,
     inspectorTab,
     toasts,
     modal,
+    modalExiting,
     paletteOpen,
     contextMenu,
     previewSkin,
@@ -1423,6 +1576,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     changeSearch,
     clearSearch,
     selectFile,
+    setSelectMode,
+    toggleSelectMode,
     clearSelection,
     openContextMenu,
     closeContextMenu,
@@ -1437,6 +1592,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     pushToast,
     toastError,
     openItem,
+    previewFile,
     revealFile,
     openExternally,
     openLightbox,
@@ -1458,8 +1614,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     suggestMount,
     mountAll,
     unmountMount,
+    startMountConfig,
+    deleteMountConfig,
+    updateMountConfig,
     clearRecent,
     clearTransferHistory,
+    pauseTransfer,
+    resumeTransfer,
+    cancelTransfer,
+    retryTransfer,
     clearCache,
     removeLocalData,
   };

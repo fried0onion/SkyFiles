@@ -47,6 +47,7 @@ file and cross-links where another document covers the details.
 | [testing.md](testing.md) | Test inventory by package, what is covered, how to run it, CI jobs and manual platform matrix |
 | [ci-builds.md](ci-builds.md) | Cross-platform Dev Builds workflow: ready-to-run macOS/Windows/Linux archives, normal and debug variants, download and first-run instructions |
 | [debugging.md](debugging.md) | Debug builds (`skydebug`), verbose logging via `SKYFILES_DEBUG`, log location/rotation, redaction rules and frontend debug logging |
+| [ui-motion/README.md](ui-motion/README.md) | High-craft UI motion applicability analysis: shell/navigation, files/menus, and feedback/overlays audits with prioritized adoption plan (generic catalog lives in `~/.opencode/docs/ui-design/`) |
 | [roadmap.md](roadmap.md) | Planned features with phases, priorities and acceptance criteria |
 | [improvements.md](improvements.md) | Honest technical debt and improvement candidates, prioritized by area |
 | [changelog.md](changelog.md) | Keep a Changelog-style history for Unreleased and 0.1.0, including tested versus platform-unverified areas |

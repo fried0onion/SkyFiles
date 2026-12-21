@@ -71,12 +71,13 @@ type Settings struct {
 }
 
 type fileData struct {
-	Version   int                        `json:"version"`
-	Accounts  []model.Account            `json:"accounts"`
-	Favorites []string                   `json:"favorites"`
-	Recent    []model.RecentEntry        `json:"recent"`
-	Settings  Settings                   `json:"settings"`
-	Integr    []model.OSIntegrationEntry `json:"osIntegration"`
+	Version      int                        `json:"version"`
+	Accounts     []model.Account            `json:"accounts"`
+	Favorites    []string                   `json:"favorites"`
+	Recent       []model.RecentEntry        `json:"recent"`
+	Settings     Settings                   `json:"settings"`
+	Integr       []model.OSIntegrationEntry `json:"osIntegration"`
+	MountConfigs []model.MountConfig        `json:"mountConfigs,omitempty"`
 }
 
 type vaultFile struct {
@@ -689,6 +690,103 @@ func (s *Store) IsFavorite(path string) bool {
 		}
 	}
 	return false
+}
+
+// ----------------------------------------------------------------- mount configs
+
+// MountConfigs returns a copy of all saved mount configurations.
+func (s *Store) MountConfigs() []model.MountConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := append([]model.MountConfig(nil), s.data.MountConfigs...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+// MountConfig returns the saved mount configuration with the given ID.
+func (s *Store) MountConfig(id string) (model.MountConfig, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.data.MountConfigs {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return model.MountConfig{}, false
+}
+
+// MountConfigByScope returns the saved mount configuration for a scope
+// ("all" or an account ID), if any.
+func (s *Store) MountConfigByScope(scope string) (model.MountConfig, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.data.MountConfigs {
+		if c.Scope == scope {
+			return c, true
+		}
+	}
+	return model.MountConfig{}, false
+}
+
+// SaveMountConfig upserts the saved mount configuration for cfg.Scope
+// (one config per scope), preserving its ID and creation time on update.
+func (s *Store) SaveMountConfig(cfg model.MountConfig) (model.MountConfig, error) {
+	cfg.Scope = strings.TrimSpace(cfg.Scope)
+	if cfg.Scope == "" {
+		return model.MountConfig{}, errors.New("mount config scope cannot be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range s.data.MountConfigs {
+		if s.data.MountConfigs[i].Scope == cfg.Scope {
+			cfg.ID = s.data.MountConfigs[i].ID
+			cfg.CreatedAt = s.data.MountConfigs[i].CreatedAt
+			cfg.UpdatedAt = now
+			s.data.MountConfigs[i] = cfg
+			if err := s.saveLocked(); err != nil {
+				return model.MountConfig{}, err
+			}
+			return cfg, nil
+		}
+	}
+	if cfg.ID == "" {
+		var idBytes [6]byte
+		_, _ = rand.Read(idBytes[:])
+		cfg.ID = "mntcfg_" + hex.EncodeToString(idBytes[:])
+	}
+	cfg.CreatedAt = now
+	cfg.UpdatedAt = now
+	s.data.MountConfigs = append(s.data.MountConfigs, cfg)
+	if err := s.saveLocked(); err != nil {
+		s.data.MountConfigs = s.data.MountConfigs[:len(s.data.MountConfigs)-1]
+		return model.MountConfig{}, err
+	}
+	debuglog.Logf("config", "mount config saved id=%s scope=%s mode=%s", cfg.ID, cfg.Scope, cfg.Mode)
+	return cfg, nil
+}
+
+// DeleteMountConfig permanently removes a saved mount configuration. It
+// only touches local configuration — never the cloud files it pointed at.
+func (s *Store) DeleteMountConfig(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, c := range s.data.MountConfigs {
+		if c.ID == id {
+			s.data.MountConfigs = append(s.data.MountConfigs[:i], s.data.MountConfigs[i+1:]...)
+			if err := s.saveLocked(); err != nil {
+				return false, err
+			}
+			debuglog.Logf("config", "mount config deleted id=%s scope=%s", c.ID, c.Scope)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Recent returns recently opened entries, newest first.

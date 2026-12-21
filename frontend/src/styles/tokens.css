@@ -283,10 +283,10 @@
   --blob-a: rgba(59, 130, 246, 0.32);
   --blob-b: rgba(253, 186, 116, 0.3);
   --blob-c: rgba(45, 212, 191, 0.24);
-  --glass-chrome: rgba(244, 247, 252, 0.84);
-  --glass-toolbar: rgba(244, 247, 252, 0.8);
-  --glass-panel: rgba(250, 251, 254, 0.87);
-  --glass-popover: rgba(251, 252, 254, 0.94);
+  --glass-chrome: rgba(244, 247, 252, 0.6);
+  --glass-toolbar: rgba(244, 247, 252, 0.54);
+  --glass-panel: rgba(250, 251, 254, 0.68);
+  --glass-popover: rgba(251, 252, 254, 0.84);
   --solid-chrome: #f1f5fa;
   --solid-toolbar: #f3f6fb;
   --solid-panel: #f7f9fc;
@@ -329,10 +329,10 @@
   --blob-a: rgba(59, 130, 246, 0.3);
   --blob-b: rgba(217, 119, 87, 0.22);
   --blob-c: rgba(20, 184, 166, 0.2);
-  --glass-chrome: rgba(22, 28, 40, 0.85);
-  --glass-toolbar: rgba(20, 26, 38, 0.81);
-  --glass-panel: rgba(25, 31, 44, 0.87);
-  --glass-popover: rgba(27, 33, 46, 0.95);
+  --glass-chrome: rgba(22, 28, 40, 0.62);
+  --glass-toolbar: rgba(20, 26, 38, 0.56);
+  --glass-panel: rgba(25, 31, 44, 0.7);
+  --glass-popover: rgba(27, 33, 46, 0.86);
   --solid-chrome: #161c28;
   --solid-toolbar: #171d29;
   --solid-panel: #1a202d;
@@ -380,10 +380,10 @@
   --blob-a: rgba(56, 189, 248, 0.42);
   --blob-b: rgba(253, 186, 116, 0.36);
   --blob-c: rgba(45, 212, 191, 0.4);
-  --glass-chrome: rgba(246, 250, 253, 0.9);
-  --glass-toolbar: rgba(246, 250, 253, 0.86);
-  --glass-panel: rgba(250, 252, 254, 0.91);
-  --glass-popover: rgba(250, 252, 254, 0.96);
+  --glass-chrome: rgba(246, 250, 253, 0.64);
+  --glass-toolbar: rgba(246, 250, 253, 0.58);
+  --glass-panel: rgba(250, 252, 254, 0.72);
+  --glass-popover: rgba(250, 252, 254, 0.86);
   --solid-chrome: #eef4f9;
   --solid-toolbar: #f0f6fa;
   --solid-panel: #f6f9fc;
@@ -428,10 +428,10 @@
   --blob-a: rgba(56, 189, 248, 0.34);
   --blob-b: rgba(217, 119, 87, 0.26);
   --blob-c: rgba(45, 212, 191, 0.3);
-  --glass-chrome: rgba(20, 27, 38, 0.9);
-  --glass-toolbar: rgba(19, 26, 37, 0.87);
-  --glass-panel: rgba(24, 31, 43, 0.91);
-  --glass-popover: rgba(24, 30, 42, 0.96);
+  --glass-chrome: rgba(20, 27, 38, 0.66);
+  --glass-toolbar: rgba(19, 26, 37, 0.6);
+  --glass-panel: rgba(24, 31, 43, 0.74);
+  --glass-popover: rgba(24, 30, 42, 0.88);
   --solid-chrome: #151c27;
   --solid-toolbar: #161d29;
   --solid-panel: #19202c;
@@ -445,6 +445,10 @@
   --panel-border: rgba(255, 255, 255, 0.09);
   --window-rim: rgba(255, 255, 255, 0.12);
 }
+
+/* Glass alphas on Windows/Linux intentionally sit well below their solid
+   counterparts (unlike near-opaque Mica): at ~0.85+ alpha the blur is
+   invisible over the wallpaper and Glass/Solid look identical. */
 
 /* ---------------- Glass → solid indirection for transparency off ---------------- */
 
@@ -632,6 +636,57 @@ textarea:focus-visible {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes modalOut {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes menuOut {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes toastOut {
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+}
+
+@keyframes paletteOut {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+
+@keyframes checkPop {
+  0% {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.15);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
@@ -1012,6 +1067,7 @@ textarea:focus-visible {
 /* ---------------- Segmented control ---------------- */
 
 .seg-control {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1045,6 +1101,82 @@ textarea:focus-visible {
   color: var(--text);
   font-weight: 630;
   box-shadow: var(--shadow-1), var(--sheen-soft);
+}
+
+/* Sliding pill (tab-pill-glide): transform leads, width follows ~30ms
+   later so the trailing edge catches up. Containers opt in with
+   .seg-has-pill; the active button's own fill goes transparent. */
+.seg-pill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: calc(var(--radius-seg) - 2px);
+  background: var(--seg-active-bg);
+  box-shadow: var(--shadow-1), var(--sheen-soft);
+  pointer-events: none;
+  transition:
+    transform 300ms var(--ease-out),
+    width 330ms var(--ease-out) 30ms,
+    opacity 150ms ease;
+}
+
+.seg-has-pill .seg-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.seg-has-pill .seg-btn.is-active {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Toggle squash: pressable icon buttons compress, release springy. */
+.icon-btn {
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 180ms var(--ease-spring);
+}
+
+.icon-btn:active:not(:disabled):not(.is-blocked) {
+  transform: scale(0.92);
+}
+
+.seg-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Button-to-progress: busy buttons keep their box and fill instead of
+   swapping label/icon (width jitter). Determinate via --progress (0..1);
+   indeterminate sweep otherwise. */
+.btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn[data-busy="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+  opacity: 0.85;
+  transform-origin: left;
+}
+
+.btn[data-busy="true"]:not([data-progress])::after {
+  animation: btnSweep 1.15s ease-in-out infinite;
+}
+
+.btn[data-busy="true"][data-progress]::after {
+  transform: scaleX(var(--progress, 0));
+  transition: transform 240ms var(--ease-out);
+}
+
+@keyframes btnSweep {
+  0% { transform: translateX(-100%) scaleX(0.4); }
+  55% { transform: translateX(60%) scaleX(0.4); }
+  100% { transform: translateX(260%) scaleX(0.4); }
 }
 
 .seg-btn--icon {

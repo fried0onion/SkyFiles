@@ -5,7 +5,6 @@ import {
   ExternalLink,
   Eye,
   FolderOpen,
-  HardDriveDownload,
   Maximize2,
   Pencil,
   Pin,
@@ -16,7 +15,7 @@ import {
 } from 'lucide-react';
 import { unifiedPath } from '../api';
 import { cx } from '../lib/cx';
-import { useApp } from '../state/store';
+import { useApp, type ContextMenuState } from '../state/store';
 
 interface MenuEntry {
   key: string;
@@ -55,7 +54,27 @@ export function ContextMenu() {
   const menuRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(closeContextMenu);
   closeRef.current = closeContextMenu;
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; ox: number; oy: number } | null>(null);
+  // Exit phase: keep the last menu mounted ~160ms after the store clears
+  // it so menuOut can play (origin-aware close back toward the cursor).
+  const [lastMenu, setLastMenu] = useState<ContextMenuState | null>(null);
+  const [closing, setClosing] = useState(false);
+  useEffect(() => {
+    if (contextMenu) {
+      setLastMenu(contextMenu);
+      setClosing(false);
+      return;
+    }
+    if (!lastMenu) return;
+    setClosing(true);
+    const t = window.setTimeout(() => {
+      setLastMenu(null);
+      setClosing(false);
+      setPos(null);
+    }, 170);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -75,8 +94,7 @@ export function ContextMenu() {
 
   useLayoutEffect(() => {
     if (!contextMenu) {
-      setPos(null);
-      return;
+      return; // closing: keep last measured pos while exit animation runs
     }
     const el = menuRef.current;
     if (!el) return;
@@ -88,10 +106,15 @@ export function ContextMenu() {
     let top = contextMenu.y;
     if (top + h + margin > window.innerHeight) top = contextMenu.y - h - 12;
     top = Math.max(margin, Math.min(top, window.innerHeight - h - margin));
-    setPos({ left, top });
+    // Origin = cursor point relative to the final menu box, so the menu
+    // scales out of / back into the exact spot that was right-clicked.
+    const ox = Math.min(100, Math.max(0, ((contextMenu.x - left) / w) * 100));
+    const oy = Math.min(100, Math.max(0, ((contextMenu.y - top) / h) * 100));
+    setPos({ left, top, ox, oy });
   }, [contextMenu, selectedFiles.length, searchActive, loc.view, folderLockedBy]);
 
-  if (!contextMenu) return null;
+  const renderMenu = contextMenu ?? lastMenu;
+  if (!renderMenu) return null;
 
   const count = selectedFiles.length;
   const single = count === 1 ? selectedFiles[0] : null;
@@ -218,16 +241,6 @@ export function ContextMenu() {
     onClick: () => void copyPathSelection(),
   });
   entries.push({
-    key: 'mount',
-    label: 'Mount cloud…',
-    icon: <HardDriveDownload size={14.5} />,
-    disabled: count > 1 && new Set(selectedFiles.map((f) => f.accountId)).size > 1,
-    title: 'Mount this cloud as a local drive or WebDAV share',
-    onClick: () => {
-      if (primaryFile) openModal({ type: 'mount', scope: primaryFile.accountId });
-    },
-  });
-  entries.push({
     key: 'delete',
     label: count > 1 ? `Delete ${count} items…` : 'Delete…',
     icon: <Trash2 size={14.5} />,
@@ -251,11 +264,17 @@ export function ContextMenu() {
         }}
       />
       <div
-        className="ctx-menu menu"
+        className={cx('ctx-menu menu', closing && 'is-closing')}
         role="menu"
         aria-label={`Actions for ${single ? single.name : `${count} items`}`}
+        aria-hidden={closing || undefined}
         ref={menuRef}
-        style={{ left: pos?.left ?? contextMenu.x, top: pos?.top ?? contextMenu.y, visibility: pos ? 'visible' : 'hidden' }}
+        style={{
+          left: pos?.left ?? renderMenu.x,
+          top: pos?.top ?? renderMenu.y,
+          visibility: pos ? 'visible' : 'hidden',
+          transformOrigin: pos ? `${pos.ox}% ${pos.oy}%` : undefined,
+        }}
         onContextMenu={(e) => e.preventDefault()}
       >
         <div className="ctx-head">

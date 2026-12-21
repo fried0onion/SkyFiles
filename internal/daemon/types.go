@@ -18,8 +18,20 @@ type MountManager interface {
 	List() []model.MountRecord
 	// Mount creates a mount for scope using mode and optional target.
 	Mount(ctx context.Context, scope, mode, target string) (model.MountRecord, error)
-	// Unmount stops the mount matching idOrLocation.
+	// Unmount stops the mount matching idOrLocation. Its saved
+	// configuration (if any) is kept for a later remount.
 	Unmount(ctx context.Context, idOrLocation string) error
+	// Configs returns the saved mount configurations (one per scope).
+	Configs() []model.MountConfig
+	// StartConfig mounts the scope saved in the given mount configuration.
+	StartConfig(ctx context.Context, configID string) (model.MountRecord, error)
+	// DeleteConfig removes a saved mount configuration; it refuses while
+	// that configuration is mounted.
+	DeleteConfig(ctx context.Context, configID string) error
+	// UpdateConfig changes a saved configuration; it refuses while mounted.
+	UpdateConfig(ctx context.Context, configID, mode, target string) (model.MountConfig, error)
+	// EnsureAccountMounted mounts an account unless already covered.
+	EnsureAccountMounted(ctx context.Context, accountID string) error
 	// Shutdown unmounts all mounts and prevents new ones.
 	Shutdown(ctx context.Context) error
 }

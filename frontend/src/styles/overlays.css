@@ -16,6 +16,19 @@
   animation: fadeIn 160ms ease;
 }
 
+.overlay {
+  transition: opacity 180ms ease;
+}
+
+.overlay.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.modal.is-closing {
+  animation: modalOut 180ms ease-in forwards;
+}
+
 .modal {
   position: relative;
   display: flex;
@@ -166,6 +179,15 @@
 }
 
 /* ---------------- Inline alerts ---------------- */
+
+.mount-op-list {
+  margin: 6px 0 2px;
+  padding-left: 16px;
+}
+
+.mount-op-list li {
+  margin: 2px 0;
+}
 
 .inline-alert {
   display: flex;
@@ -363,6 +385,21 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+
+.wizard-step {
+  animation: wizardIn 220ms var(--ease-out);
+}
+
+@keyframes wizardIn {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .wizard-body {
@@ -1064,6 +1101,19 @@
   animation: fadeIn 150ms ease;
 }
 
+.palette-overlay {
+  transition: opacity 160ms ease;
+}
+
+.palette-overlay.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.palette-overlay.is-closing .palette {
+  animation: paletteOut 160ms ease-in forwards;
+}
+
 .palette {
   display: flex;
   flex-direction: column;
@@ -1289,7 +1339,12 @@
   min-width: 246px;
   max-width: 304px;
   padding: 5px;
-  animation: modalIn 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: menuIn 180ms var(--ease-out);
+}
+
+.ctx-menu.is-closing {
+  animation: menuOut 160ms ease-in forwards;
+  pointer-events: none;
 }
 
 .ctx-head {
@@ -1380,6 +1435,59 @@
   backdrop-filter: blur(34px) saturate(190%);
   pointer-events: auto;
   animation: toastIn 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 220ms var(--ease-out), opacity 180ms ease, margin 220ms var(--ease-out);
+}
+
+/* Exit: store already removed the toast; this plays until unmount. */
+.toast.is-leaving {
+  animation: toastOut 200ms ease-in forwards;
+}
+
+/* Pile: with several toasts, older ones compress behind the newest
+   (column-reverse: last DOM child is visually on top). Hovering or
+   focusing the stack expands it back to full rows. */
+.toasts:has(> .toast:nth-child(2)) > .toast:not(:last-child) {
+  transform: scale(0.96);
+  opacity: 0.65;
+  margin-bottom: -26px;
+}
+
+.toasts:hover > .toast,
+.toasts:focus-within > .toast {
+  transform: none;
+  opacity: 1;
+  margin-bottom: 0;
+}
+
+/* Self-drawing success check */
+.check-draw {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.check-draw circle {
+  stroke-dasharray: 57;
+  animation: checkCircle 340ms var(--ease-out) both;
+}
+
+.check-draw path {
+  stroke-dasharray: 12;
+  animation: checkTick 220ms ease-out 200ms both;
+}
+
+@keyframes checkCircle {
+  from { stroke-dashoffset: 57; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes checkTick {
+  from { stroke-dashoffset: 12; }
+  to { stroke-dashoffset: 0; }
 }
 
 .toast-icon {

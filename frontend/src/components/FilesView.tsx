@@ -8,15 +8,11 @@ import {
   Copy,
   Download,
   FolderPlus,
-  HardDriveDownload,
-  Info,
   Loader2,
   LockKeyhole,
   Pencil,
   Pin,
   Plus,
-  Search,
-  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -125,8 +121,10 @@ function SelectionBar() {
     clearSelection,
   } = useApp();
 
+  // The bar is static: always rendered in file views at a fixed height,
+  // greyed out with every action disabled while nothing is selected.
   const count = selectedFiles.length;
-  if (!count) return null;
+  const idle = count === 0;
   const anyLocked = selectedFiles.some((f) => f.lock);
   const allDirs = selectedFiles.every((f) => f.isDir);
   const allPinned = selectedFiles.every((f) => f.pinned);
@@ -139,16 +137,18 @@ function SelectionBar() {
       : '';
 
   return (
-    <div className="selection-bar" role="toolbar" aria-label="Selection actions">
+    <div className={cx('selection-bar', idle && 'is-idle')} role="toolbar" aria-label="Selection actions" aria-disabled={idle || undefined}>
       <div className="selection-count">
         <span className="selection-pill">{count}</span>
         <span className="selection-label">selected</span>
-        <span className="selection-name" title={single?.name}>
-          {count === 1 ? single?.name : `${count} items`}
-        </span>
+        {!idle ? (
+          <span className="selection-name" title={single?.name}>
+            {count === 1 ? single?.name : `${count} items`}
+          </span>
+        ) : null}
       </div>
       <div className="selection-actions">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void downloadSelection()} title="Download selected files">
+        <button type="button" className="btn btn-ghost btn-sm" disabled={idle} onClick={() => void downloadSelection()} title={idle ? 'Select items first' : 'Download selected files'}>
           <Download size={14} />
           <span className="btn-text">Download</span>
         </button>
@@ -156,48 +156,50 @@ function SelectionBar() {
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={() => void togglePinSelection()}
-          disabled={allDirs}
-          title={allDirs ? 'Folders stay on demand — pin individual files.' : allPinned ? 'Remove offline copies' : 'Keep selected files on this device for offline access'}
+          disabled={idle || allDirs}
+          title={idle ? 'Select items first' : allDirs ? 'Folders stay on demand — pin individual files.' : allPinned ? 'Remove offline copies' : 'Keep selected files on this device for offline access'}
         >
           <Pin size={14} />
-          <span className="btn-text">{allPinned ? 'Remove offline' : 'Pin offline'}</span>
+          <span className="btn-text">{allPinned && !idle ? 'Remove offline' : 'Pin offline'}</span>
         </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void toggleFavoriteSelection()} title={allFav ? 'Remove from favorites' : 'Add to favorites'}>
-          <Star size={14} fill={allFav ? 'currentColor' : 'none'} />
-          <span className="btn-text">{allFav ? 'Unfavorite' : 'Favorite'}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={idle} onClick={() => void toggleFavoriteSelection()} title={idle ? 'Select items first' : allFav ? 'Remove from favorites' : 'Add to favorites'}>
+          <Star size={14} fill={idle ? 'none' : allFav ? 'currentColor' : 'none'} />
+          <span className="btn-text">{!idle && allFav ? 'Unfavorite' : 'Favorite'}</span>
         </button>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
-          disabled={count !== 1 || anyLocked}
+          disabled={idle || count !== 1 || anyLocked}
           title={
-            count !== 1
-              ? 'Select a single item to rename it.'
-              : anyLocked
-                ? 'Locked files can’t be renamed while they are open.'
-                : 'Rename…'
+            idle
+              ? 'Select an item first.'
+              : count !== 1
+                ? 'Select a single item to rename it.'
+                : anyLocked
+                  ? 'Locked files can’t be renamed while they are open.'
+                  : 'Rename…'
           }
           onClick={() => count === 1 && !anyLocked && openModal({ type: 'rename', file: single })}
         >
           <Pencil size={14} />
           <span className="btn-text">Rename</span>
         </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copyPathSelection()} title="Copy full SkyFiles path">
+        <button type="button" className="btn btn-ghost btn-sm" disabled={idle} onClick={() => void copyPathSelection()} title={idle ? 'Select items first' : 'Copy full SkyFiles path'}>
           <Copy size={14} />
           <span className="btn-text">Copy path</span>
         </button>
         <button
           type="button"
           className="btn btn-ghost btn-sm btn-danger-ghost"
-          disabled={Boolean(deleteBlocked)}
-          title={deleteBlocked || 'Delete selected items…'}
+          disabled={idle || Boolean(deleteBlocked)}
+          title={idle ? 'Select items first' : deleteBlocked || 'Delete selected items…'}
           onClick={() => openModal({ type: 'delete', files: selectedFiles })}
         >
           <Trash2 size={14} />
           <span className="btn-text">Delete</span>
         </button>
       </div>
-      <button type="button" className="icon-btn icon-btn--xs selection-clear" onClick={clearSelection} title="Clear selection" aria-label="Clear selection">
+      <button type="button" className="icon-btn icon-btn--xs selection-clear" disabled={idle} onClick={clearSelection} title="Clear selection" aria-label="Clear selection">
         <X size={14} />
       </button>
     </div>
@@ -251,6 +253,7 @@ function SearchView() {
           </div>
         ) : null}
       </div>
+      <SelectionBar />
       <div
         className="files-scroll"
         onClick={(e) => {
@@ -263,27 +266,21 @@ function SearchView() {
           <EmptyState
             art="search"
             title={`No matches for “${query}”`}
-            body="Search looks at file and folder names across every connected cloud. Try a shorter word, or check for a different spelling."
           >
             <button type="button" className="btn btn-secondary" onClick={clearSearch}>
               <X size={15} /> Clear search
             </button>
           </EmptyState>
         ) : viewMode === 'grid' ? (
-          <FileGrid files={orderedFiles} />
+          <FileGrid key={`search:${query}`} files={orderedFiles} />
         ) : (
-          <FileList files={orderedFiles} />
+          <FileList key={`search:${query}`} files={orderedFiles} />
         )}
       </div>
       {count > 0 ? (
         <div className="files-foot">
           <span>
             {pluralize(count, 'result')}
-            <span className="foot-sep">·</span>
-            Double-click a file to preview it, or right-click for more actions
-          </span>
-          <span className="foot-note">
-            <Search size={12} /> Global search across all clouds
           </span>
         </div>
       ) : null}
@@ -307,12 +304,11 @@ function accountHint(file: AccountLike): string {
 type AccountLike = { id: string; name: string; provider: string; config: Record<string, string> };
 
 function AllFilesRoot() {
-  const { accounts, providers, mounts, loc, navigate, goToAccount, openModal, addCloud, toastError, pushToast } = useApp();
+  const { accounts, providers, mounts, loc, goToAccount, openModal, addCloud, toastError } = useApp();
   const [demoBusy, setDemoBusy] = useState(false);
 
   const providerOf = (id: string) => providers.find((p) => p.id === id);
   const mountedScopes = new Set(mounts.map((m) => m.scope));
-  const allMounted = mountedScopes.has('all');
 
   const tryDemo = async () => {
     if (demoBusy) return;
@@ -327,26 +323,15 @@ function AllFilesRoot() {
     }
   };
 
-  const mountAll = () => {
-    const existing = mounts.find((m) => m.scope === 'all');
-    if (existing) {
-      navigate({ view: 'mounts', accountId: null, path: '/' });
-      pushToast('info', 'All clouds is already mounted', `Live at ${existing.location}`);
-      return;
-    }
-    openModal({ type: 'mount', scope: 'all' });
-  };
 
   return (
     <div className="files-view">
       <div className="files-head">
         <div className="files-head-text">
           <h1 className="page-title">All files</h1>
-          <p className="page-sub">
-            {accounts.length === 0
-              ? 'Every cloud, one sky.'
-              : `${pluralize(accounts.length, 'cloud')} connected · browse them separately or mount them as one drive`}
-          </p>
+          {accounts.length > 0 ? (
+            <p className="page-sub">{`${pluralize(accounts.length, 'cloud')} connected`}</p>
+          ) : null}
         </div>
         <div className="files-head-tools">
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => openModal({ type: 'addCloud' })}>
@@ -359,7 +344,6 @@ function AllFilesRoot() {
           <EmptyState
             art="clouds"
             title="Your sky is clear"
-            body="Connect a cloud account or add a local folder. SkyFiles keeps every file on demand and only downloads data when you open it — nothing is uploaded anywhere."
           >
             <button type="button" className="btn btn-primary" onClick={() => openModal({ type: 'addCloud' })}>
               <Plus size={15.5} /> Add your first cloud
@@ -428,22 +412,6 @@ function AllFilesRoot() {
               </button>
             </div>
 
-            <div className="root-hint">
-              <span className="root-hint-icon">
-                <Info size={17} />
-              </span>
-              <div className="root-hint-text">
-                <strong>One folder per cloud, one drive when you want it.</strong>
-                <p>
-                  Each cloud lives under its own folder in the unified filesystem. Mount all clouds to browse them together as a single
-                  drive — or mount one account on its own.
-                </p>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={mountAll}>
-                {allMounted ? <Check size={15} /> : <HardDriveDownload size={15} />}
-                {allMounted ? 'View mounts' : 'Mount all clouds'}
-              </button>
-            </div>
           </>
         )}
       </div>
@@ -605,7 +573,7 @@ function FolderView() {
         </div>
       ) : null}
 
-      {selectedFiles.length > 0 ? <SelectionBar /> : null}
+      <SelectionBar />
 
       <div
         className={cx('files-scroll', uploading && 'is-busy')}
@@ -621,11 +589,6 @@ function FolderView() {
           <EmptyState
             art="folder"
             title="This folder is empty"
-            body={
-              folderLockedBy
-                ? `Uploads and new folders are paused while “${folderLockedBy.name}” is open in another app. Once it closes you can add files here.`
-                : 'Drag files anywhere into this area, or upload them from your computer. Files stay on demand until you open them.'
-            }
           >
             <button
               type="button"
@@ -647,9 +610,9 @@ function FolderView() {
             </button>
           </EmptyState>
         ) : viewMode === 'grid' ? (
-          <FileGrid files={orderedFiles} />
+          <FileGrid key={`${loc.view}:${loc.accountId ?? ''}:${loc.path}`} files={orderedFiles} />
         ) : (
-          <FileList files={orderedFiles} />
+          <FileList key={`${loc.view}:${loc.accountId ?? ''}:${loc.path}`} files={orderedFiles} />
         )}
 
         {dragging ? (
@@ -673,9 +636,6 @@ function FolderView() {
         <span>
           {pluralize(orderedFiles.length, 'item')}
           {selectedFiles.length > 0 ? ` · ${selectedFiles.length} selected` : ''}
-        </span>
-        <span className="foot-note">
-          <ShieldCheck size={12.5} /> On-demand hydration · 720p thumbnails stay on this device
         </span>
       </div>
 
@@ -710,6 +670,7 @@ export function FavoritesView() {
           </div>
         ) : null}
       </div>
+      <SelectionBar />
       <div
         className="files-scroll"
         onClick={(e) => {
@@ -722,23 +683,19 @@ export function FavoritesView() {
           <EmptyState
             art="star"
             title="No favorites yet"
-            body="Star the files and folders you come back to most — the star next to a folder, or right-click any item, adds it here."
           >
             <button type="button" className="btn btn-primary" onClick={() => navigate({ view: 'files', accountId: null, path: '/' })}>
               Browse files
             </button>
           </EmptyState>
         ) : viewMode === 'grid' ? (
-          <FileGrid files={orderedFiles} />
+          <FileGrid key="favorites" files={orderedFiles} />
         ) : (
-          <FileList files={orderedFiles} />
+          <FileList key="favorites" files={orderedFiles} />
         )}
       </div>
       <div className="files-foot">
         <span>{pluralize(favorites.length, 'item')}</span>
-        <span className="foot-note">
-          <Star size={12} /> Favorites are stored locally on this computer
-        </span>
       </div>
     </div>
   );

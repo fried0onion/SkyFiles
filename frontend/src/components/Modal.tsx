@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from '../lib/cx';
+import { useApp } from '../state/store';
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -24,6 +25,7 @@ export function Modal({
   size?: 'sm' | 'md' | 'lg';
   closeOnOverlay?: boolean;
 }) {
+  const { modalExiting } = useApp();
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -75,13 +77,13 @@ export function Modal({
 
   return createPortal(
     <div
-      className="overlay"
+      className={cx('overlay', modalExiting && 'is-closing')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && closeOnOverlay) onClose();
       }}
     >
       <div
-        className={cx('modal', `modal--${size}`, className)}
+        className={cx('modal', `modal--${size}`, modalExiting && 'is-closing', className)}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}

@@ -23,7 +23,7 @@ import { createWailsApi } from './wails';
 export type Skin = 'macos' | 'windows' | 'linux';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
-export type ViewName = 'files' | 'favorites' | 'recent' | 'mounts' | 'settings';
+export type ViewName = 'files' | 'favorites' | 'recent' | 'mounts' | 'transfers' | 'settings';
 export type ViewMode = 'grid' | 'list';
 export type SortKey = 'name' | 'size' | 'modified' | 'kind';
 export type MountMode = 'auto' | 'fuse' | 'webdav';
@@ -188,6 +188,8 @@ export interface TransferRecord {
   error?: string;
   resumed?: boolean;
   verified?: boolean;
+  /** Failed/canceled only: partial data exists, so retry resumes instead of restarting. */
+  resumable?: boolean;
   sha256?: string;
   verification?: string;
   startedAt: string;
@@ -227,6 +229,20 @@ export interface MountRecord {
   startedAt: string;
   /** "live" | "starting" | "error" */
   status?: string;
+  /** Saved MountConfig this live mount was started from, if any. */
+  configId?: string;
+}
+
+/** A saved mount setup ("all" or an account id), kept across unmounts. */
+export interface MountConfig {
+  id: string;
+  scope: string;
+  scopeName: string;
+  mode: MountRecordMode;
+  /** FUSE mountpoint; empty for WebDAV (fresh loopback port each start). */
+  target?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CacheStats {
@@ -375,6 +391,14 @@ export interface OpenResult {
   ok: boolean;
   /** Toast-worthy hint from the host, e.g. which native player was used. */
   message?: string;
+  /** Local verified copy handed to the OS handler. */
+  localPath?: string;
+}
+
+/** One candidate app in an "Open with" list. */
+export interface OpenWithApp {
+  id: string;
+  label: string;
 }
 
 export interface ClearCacheRequest {
@@ -440,7 +464,8 @@ export interface SkyApi {
   downloadFile(req: FileRef): Promise<DownloadResult>;
   /** Bounded inline read (≤4 MiB) used to render PDF/image/audio in-app. */
   readFileData(req: FileRef): Promise<FileDataResult>;
-  openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult>;
+  openFile(req: FileRef & { mode: 'open' | 'edit'; app?: string }): Promise<OpenResult>;
+  listOpenWithApps(req: FileRef): Promise<OpenWithApp[]>;
   /** Records a recent entry for a file action performed by the UI. */
   recordRecent(req: FileRef & { action: string }): Promise<void>;
 
@@ -452,12 +477,25 @@ export interface SkyApi {
   listMounts(): Promise<MountRecord[]>;
   suggestMountLocation(req: CreateMountRequest): Promise<MountSuggestion>;
   createMount(req: CreateMountRequest): Promise<MountRecord>;
-  removeMount(req: { id: string }): Promise<void>;
+  /** Stops a live mount; its saved configuration is kept for a later remount. */
+  unmountMount(req: { id: string }): Promise<void>;
+  listMountConfigs(): Promise<MountConfig[]>;
+  /** Starts the mount saved in the given configuration. */
+  startMountConfig(req: { id: string }): Promise<MountRecord>;
+  /** Deletes a saved mount configuration (local setup only; never cloud files). */
+  deleteMountConfig(req: { id: string }): Promise<void>;
+  /** Updates a saved (unmounted) mount configuration's mode/location. */
+  updateMountConfig(req: { id: string; mode: MountMode; location?: string }): Promise<MountConfig>;
 
   /* Transfers */
   listTransfers(limit?: number): Promise<TransferRecord[]>;
   getTransferSummary(): Promise<TransferSummary>;
   clearTransferHistory(): Promise<void>;
+  pauseTransfer(req: { id: string }): Promise<void>;
+  resumeTransfer(req: { id: string }): Promise<void>;
+  cancelTransfer(req: { id: string }): Promise<void>;
+  /** Resumes (restart=false) or restarts (restart=true) a failed/canceled transfer. */
+  retryTransfer(req: { id: string; restart: boolean }): Promise<void>;
 
   /* Data lifecycle */
   removeLocalData(): Promise<void>;

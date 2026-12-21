@@ -111,7 +111,27 @@ export function CommandPalette() {
     document.getElementById(`palette-item-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [active, paletteOpen, query, fileHits]);
 
-  if (!paletteOpen) return null;
+  // Exit phase: keep rendering ~170ms after close begins so paletteOut
+  // can play instead of the palette teleporting away.
+  const [renderPalette, setRenderPalette] = useState(false);
+  const [paletteClosing, setPaletteClosing] = useState(false);
+  useEffect(() => {
+    if (paletteOpen) {
+      setRenderPalette(true);
+      setPaletteClosing(false);
+      return;
+    }
+    setPaletteClosing((was) => was || renderPalette);
+    if (!renderPalette) return;
+    const t = window.setTimeout(() => {
+      setRenderPalette(false);
+      setPaletteClosing(false);
+    }, 175);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paletteOpen]);
+
+  if (!renderPalette) return null;
 
   const q = query.trim().toLowerCase();
   const matches = (...texts: Array<string | undefined>): boolean =>
@@ -300,7 +320,7 @@ export function CommandPalette() {
 
   return createPortal(
     <div
-      className="palette-overlay"
+      className={cx('palette-overlay', paletteClosing && 'is-closing')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setPaletteOpen(false);
       }}

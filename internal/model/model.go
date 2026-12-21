@@ -127,6 +127,26 @@ type MountRecord struct {
 	Token     string    `json:"token,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 	Status    string    `json:"status,omitempty"`
+	// ConfigID links the live mount to its saved MountConfig, when one
+	// exists. Unmounting keeps the config; deleting the config is the
+	// separate, explicit step the user takes afterwards.
+	ConfigID string `json:"configId,omitempty"`
+}
+
+// MountConfig is a saved mount setup for a scope ("all" or an account ID):
+// how to mount it again later. Configs persist locally and are independent
+// of whether the mount is currently live; deleting one never touches the
+// cloud files it pointed at.
+type MountConfig struct {
+	ID        string    `json:"id"`
+	Scope     string    `json:"scope"`
+	ScopeName string    `json:"scopeName"`
+	// Mode is the resolved mode ("fuse" or "webdav"); Target is the FUSE
+	// mountpoint (empty for WebDAV, which always gets a fresh loopback port).
+	Mode      string    `json:"mode"`
+	Target    string    `json:"target,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // LeaseInfo is the public view of a file lease held by the daemon.
@@ -265,6 +285,9 @@ type TransferRecord struct {
 	// Verified reports that integrity checks passed.
 	Resumed  bool `json:"resumed,omitempty"`
 	Verified bool `json:"verified,omitempty"`
+	// Resumable (set by the daemon when listing) reports that partial data
+	// for this failed/canceled transfer can be resumed instead of restarted.
+	Resumable bool `json:"resumable,omitempty"`
 	// SHA256 is the local lowercase hex SHA-256 of the transferred content and
 	// Verification names the checks that matched (for example "size+md5").
 	SHA256       string `json:"sha256,omitempty"`

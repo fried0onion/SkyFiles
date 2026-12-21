@@ -64,7 +64,7 @@ const stop = (e: MouseEvent): void => {
 /* ------------------------------------------------------------------ */
 
 export function FileCard({ file }: { file: RemoteFile }) {
-  const { selectedKeys, selectFile, openItem, openContextMenu, downloadFile, togglePin } = useApp();
+  const { selectedKeys, selectMode, exitingKeys, selectFile, openItem, openContextMenu, downloadFile, togglePin } = useApp();
   const key = fileKey(file);
   const selected = selectedKeys.includes(key);
   const meta = file.isDir ? folderCountLabel(file) : formatBytes(file.size);
@@ -73,10 +73,8 @@ export function FileCard({ file }: { file: RemoteFile }) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      openItem(file);
-    } else if (e.key === ' ') {
-      e.preventDefault();
-      selectFile(file, { toggle: e.metaKey || e.ctrlKey });
+      if (selectMode) selectFile(file, { toggle: true });
+      else openItem(file);
     }
   };
 
@@ -86,11 +84,13 @@ export function FileCard({ file }: { file: RemoteFile }) {
       tabIndex={0}
       aria-selected={selected}
       aria-label={`${file.name}, ${meta}, in ${file.accountName}`}
-      className={cx('file-card', selected && 'is-selected')}
+      className={cx('file-card', selected && 'is-selected', exitingKeys.includes(key) && 'is-exiting')}
       data-file-item
       data-file-key={key}
       onClick={(e) => selectFile(file, { toggle: e.metaKey || e.ctrlKey })}
-      onDoubleClick={() => openItem(file)}
+      onDoubleClick={() => {
+        if (!selectMode) openItem(file);
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -100,7 +100,11 @@ export function FileCard({ file }: { file: RemoteFile }) {
     >
       <div className="file-thumb-wrap">
         <Thumbnail file={file} />
-        {selected ? (
+        {selectMode ? (
+          <span className={cx('select-check', selected && 'is-checked')} aria-hidden="true">
+            {selected ? <Check size={12} strokeWidth={3.2} /> : null}
+          </span>
+        ) : selected ? (
           <span className="select-mark" aria-hidden="true">
             <Check size={11} strokeWidth={3.2} />
           </span>
@@ -112,6 +116,7 @@ export function FileCard({ file }: { file: RemoteFile }) {
             <PinBadge file={file} />
           </div>
         ) : null}
+        {!selectMode ? (
         <div className="card-quick" onClick={stop} onDoubleClick={stop}>
           {file.isDir ? (
             <button
@@ -168,6 +173,7 @@ export function FileCard({ file }: { file: RemoteFile }) {
             <Ellipsis size={15} />
           </button>
         </div>
+        ) : null}
       </div>
       <div className="file-card-info">
         <div className="file-name-row">
@@ -204,17 +210,15 @@ export function FileGrid({ files }: { files: RemoteFile[] }) {
 /* ------------------------------------------------------------------ */
 
 function FileListRow({ file }: { file: RemoteFile }) {
-  const { selectedKeys, selectFile, openItem, openContextMenu } = useApp();
+  const { selectedKeys, selectMode, exitingKeys, selectFile, openItem, openContextMenu } = useApp();
   const key = fileKey(file);
   const selected = selectedKeys.includes(key);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      openItem(file);
-    } else if (e.key === ' ') {
-      e.preventDefault();
-      selectFile(file, { toggle: e.metaKey || e.ctrlKey });
+      if (selectMode) selectFile(file, { toggle: true });
+      else openItem(file);
     }
   };
 
@@ -223,11 +227,13 @@ function FileListRow({ file }: { file: RemoteFile }) {
       role="row"
       tabIndex={0}
       aria-selected={selected}
-      className={cx('file-row', 'file-row--item', selected && 'is-selected')}
+      className={cx('file-row', 'file-row--item', selected && 'is-selected', exitingKeys.includes(key) && 'is-exiting')}
       data-file-item
       data-file-key={key}
       onClick={(e) => selectFile(file, { toggle: e.metaKey || e.ctrlKey })}
-      onDoubleClick={() => openItem(file)}
+      onDoubleClick={() => {
+        if (!selectMode) openItem(file);
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -236,6 +242,11 @@ function FileListRow({ file }: { file: RemoteFile }) {
       onKeyDown={onKeyDown}
     >
       <div className="col-name" role="cell">
+        {selectMode ? (
+          <span className={cx('select-check select-check--row', selected && 'is-checked')} aria-hidden="true">
+            {selected ? <Check size={12} strokeWidth={3.2} /> : null}
+          </span>
+        ) : null}
         <FileGlyph file={file} size={30} />
         <span className="row-name" title={file.name}>
           {file.name}

@@ -425,6 +425,33 @@ func (m *Manager) CancelDownload(accountID, remotePath, destination string) erro
 	return nil
 }
 
+// DownloadResumable reports whether a previous attempt left a usable
+// journal + partial file that a fresh Download call would resume from.
+func (m *Manager) DownloadResumable(accountID, remotePath, destination string) bool {
+	rp, err := normalizeRemotePath(remotePath)
+	if err != nil {
+		return false
+	}
+	dest, err := resolveLocalPath(destination)
+	if err != nil {
+		return false
+	}
+	key := downloadKey(accountID, rp, dest)
+	raw, err := os.ReadFile(m.downloadJournalPath(key))
+	if err != nil {
+		return false
+	}
+	var j downloadJournal
+	if json.Unmarshal(raw, &j) != nil {
+		return false
+	}
+	if !j.validFor(key, accountID, rp, dest) || j.Done <= 0 {
+		return false
+	}
+	st, err := os.Stat(m.downloadPartPath(key))
+	return err == nil && st.Size() > 0
+}
+
 func (m *Manager) verifyDownloadChecksums(ctx context.Context, prov providers.Provider, remotePath, partPath string, size int64, sha256Hex, md5Hex, sha1Hex string, opts DownloadOptions) (string, error) {
 	if opts.DisableChecksumVerify {
 		// Local prefix/chunk SHA-256 integrity was verified incrementally and

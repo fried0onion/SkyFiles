@@ -4,12 +4,18 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   CheckCircle2,
   ChevronDown,
   History,
   Loader2,
+  Pause,
+  Play,
+  RotateCcw,
   ShieldCheck,
+  Square,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type { TransferRecord, TransferSummary } from '../api';
@@ -17,6 +23,7 @@ import { cx } from '../lib/cx';
 import { formatBytes, formatDateTime, formatEta, formatSpeed, relativeTime } from '../lib/format';
 import { useApp } from '../state/store';
 import { ProviderGlyph } from './ProviderGlyph';
+import { SpeedChart } from './SpeedChart';
 
 const ACTIVE_ORDER: Record<string, number> = {
   running: 0,
@@ -83,7 +90,7 @@ function matchesFilter(t: TransferRecord, filter: HistoryFilter): boolean {
     case 'completed':
       return t.status === 'completed';
     case 'failed':
-      return t.status === 'failed';
+      return t.status === 'failed' || t.status === 'canceled';
     default:
       return true;
   }
@@ -136,13 +143,27 @@ function TransferRow({
   provider,
   expanded,
   selected,
+  checked,
+  busy,
   onActivate,
+  onToggleCheck,
+  onPause,
+  onResume,
+  onCancel,
+  onRetry,
 }: {
   t: TransferRecord;
   provider?: string;
   expanded: boolean;
   selected: boolean;
+  checked: boolean;
+  busy: boolean;
   onActivate(t: TransferRecord): void;
+  onToggleCheck(id: string): void;
+  onPause(id: string): void;
+  onResume(id: string): void;
+  onCancel(id: string): void;
+  onRetry(id: string, restart: boolean): void;
 }) {
   const active = isActive(t);
   const pct = progressPct(t);
@@ -169,6 +190,20 @@ function TransferRow({
         aria-expanded={expanded}
         title={sub}
       >
+        {active ? (
+          <span
+            className={cx('transfer-check', checked && 'is-checked')}
+            role="checkbox"
+            aria-checked={checked}
+            aria-label={`Select ${t.name} for bulk actions`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCheck(t.id);
+            }}
+          >
+            {checked ? <Check size={11} strokeWidth={3.2} /> : null}
+          </span>
+        ) : null}
         {active ? (
           <span className={cx('transfer-dir-tile', `is-${t.kind}`)} aria-hidden="true">
             {t.kind === 'upload' ? (
@@ -285,6 +320,50 @@ function TransferRow({
         </span>
       </button>
 
+      {active ? (
+        <div className="transfer-row-actions">
+          {t.status === 'paused' ? (
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => onResume(t.id)} title="Resume transfer">
+              <Play size={12.5} /> Resume
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={busy || t.status === 'verifying'}
+              title={t.status === 'verifying' ? 'Verifying transfers can’t be paused' : 'Pause transfer'}
+              onClick={() => onPause(t.id)}
+            >
+              <Pause size={12.5} /> Pause
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-danger-ghost"
+            disabled={busy}
+            title="Stop transfer"
+            onClick={() => onCancel(t.id)}
+          >
+            <Square size={12} /> Stop
+          </button>
+        </div>
+      ) : null}
+
+      {!active && (t.status === 'failed' || t.status === 'canceled') ? (
+        <div className="transfer-row-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={busy}
+            title={t.resumable ? 'Resume from where it stopped' : 'Start again from the beginning'}
+            onClick={() => onRetry(t.id, !t.resumable)}
+          >
+            {t.resumable ? <Play size={12.5} /> : <RotateCcw size={12.5} />}
+            {t.resumable ? 'Resume' : 'Restart'}
+          </button>
+        </div>
+      ) : null}
+
       {expanded ? <DetailRows t={t} /> : null}
     </div>
   );
@@ -298,11 +377,45 @@ export function TransfersPanel() {
     pool,
     selectFile,
     clearTransferHistory,
+    pauseTransfer,
+    resumeTransfer,
+    cancelTransfer,
+    retryTransfer,
   } = useApp();
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+
+  const toggleCheck = (id: string): void => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const runBulk = async (ids: string[], fn: (id: string) => Promise<void>): Promise<void> => {
+    if (ids.length === 0) return;
+    setBusyIds((prev) => new Set([...prev, ...ids]));
+    for (const id of ids) {
+      await fn(id);
+    }
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  };
+
+  const checkedActive = transfers.filter((t) => isActive(t) && checkedIds.has(t.id));
+  const bulkPause = (): void => void runBulk(checkedActive.filter((t) => t.status === 'running' || t.status === 'queued').map((t) => t.id), pauseTransfer);
+  const bulkResume = (): void => void runBulk(checkedActive.filter((t) => t.status === 'paused').map((t) => t.id), resumeTransfer);
+  const bulkStop = (): void => void runBulk(checkedActive.map((t) => t.id), cancelTransfer);
+
 
   const active = useMemo(
     () =>
@@ -324,6 +437,17 @@ export function TransfersPanel() {
     () => history.filter((t) => matchesFilter(t, filter)),
     [history, filter],
   );
+
+  const failedList = history.filter((t) => t.status === 'failed' || t.status === 'canceled');
+  const [retryingAll, setRetryingAll] = useState(false);
+  const retryAllFailed = async (): Promise<void> => {
+    if (retryingAll || failedList.length === 0) return;
+    setRetryingAll(true);
+    for (const t of failedList) {
+      await retryTransfer(t.id, !t.resumable);
+    }
+    setRetryingAll(false);
+  };
 
   const fallbackSummary = useMemo<TransferSummary>(() => {
     if (transferSummary) return transferSummary;
@@ -408,6 +532,49 @@ export function TransfersPanel() {
         </button>
       </div>
 
+      <div className="transfers-chart">
+        <SpeedChart compact />
+      </div>
+
+      {checkedIds.size > 0 ? (
+        <div className="transfers-bulk" role="toolbar" aria-label="Bulk transfer actions">
+          <span>{checkedIds.size} selected</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={!checkedActive.some((t) => t.status === 'running' || t.status === 'queued')}
+            onClick={bulkPause}
+          >
+            <Pause size={12.5} /> Pause
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={!checkedActive.some((t) => t.status === 'paused')}
+            onClick={bulkResume}
+          >
+            <Play size={12.5} /> Resume
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-danger-ghost"
+            disabled={checkedActive.length === 0}
+            onClick={bulkStop}
+          >
+            <Square size={12} /> Stop
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn--xs"
+            aria-label="Clear selection"
+            title="Clear selection"
+            onClick={() => setCheckedIds(new Set())}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ) : null}
+
       {transfers.length === 0 ? (
         <div className="transfers-scroll">
           <div className="transfers-empty">
@@ -415,7 +582,6 @@ export function TransfersPanel() {
               <ArrowUpDown size={24} strokeWidth={1.8} />
             </span>
             <h3>No transfers yet</h3>
-            <p>Uploads, downloads and offline pins appear here with live progress, bandwidth and verification details.</p>
           </div>
         </div>
       ) : (
@@ -437,6 +603,13 @@ export function TransfersPanel() {
                     provider={providerFor(t.accountId)}
                     expanded={expandedId === t.id}
                     selected={selectedId === t.id}
+                    checked={checkedIds.has(t.id)}
+                    busy={busyIds.has(t.id)}
+                    onToggleCheck={toggleCheck}
+                    onPause={(id) => void runBulk([id], pauseTransfer)}
+                    onResume={(id) => void runBulk([id], resumeTransfer)}
+                    onCancel={(id) => void runBulk([id], cancelTransfer)}
+                    onRetry={(id, restart) => void runBulk([id], (x) => retryTransfer(x, restart))}
                     onActivate={onActivate}
                   />
                 ))}
@@ -457,6 +630,17 @@ export function TransfersPanel() {
                 <span className="transfers-pending">
                   {summary.completedCount} verified{summary.failedCount > 0 ? ` · ${summary.failedCount} failed` : ''}
                 </span>
+              ) : null}
+              {failedList.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm transfers-retry-all"
+                  disabled={retryingAll}
+                  title="Resume or restart every failed and canceled transfer"
+                  onClick={() => void retryAllFailed()}
+                >
+                  <RotateCcw size={12.5} /> {retryingAll ? 'Retrying…' : `Retry all failed (${failedList.length})`}
+                </button>
               ) : null}
             </div>
 
@@ -484,6 +668,13 @@ export function TransfersPanel() {
                         provider={providerFor(t.accountId)}
                         expanded={expandedId === t.id}
                         selected={selectedId === t.id}
+                        checked={checkedIds.has(t.id)}
+                        busy={busyIds.has(t.id)}
+                        onToggleCheck={toggleCheck}
+                        onPause={(id) => void runBulk([id], pauseTransfer)}
+                        onResume={(id) => void runBulk([id], resumeTransfer)}
+                        onCancel={(id) => void runBulk([id], cancelTransfer)}
+                        onRetry={(id, restart) => void runBulk([id], (x) => retryTransfer(x, restart))}
                         onActivate={onActivate}
                       />
                     ))}

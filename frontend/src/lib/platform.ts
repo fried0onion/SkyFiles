@@ -16,6 +16,7 @@ export interface UiPrefs {
   platform?: Skin;
   theme?: ThemeMode;
   transparency?: boolean;
+  sidebarCollapsed?: boolean;
 }
 
 const UI_KEY = 'skyfiles.ui.v1';

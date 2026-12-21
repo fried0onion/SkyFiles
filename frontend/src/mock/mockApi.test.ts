@@ -451,27 +451,47 @@ describe('mount suggestions and lifecycle', () => {
 
   it('creates, de-duplicates and removes mounts', async () => {
     const mountsBefore = await api.listMounts();
-    expect(mountsBefore.map((m) => m.scope)).toContain('all');
+    expect(mountsBefore.map((m) => m.scope)).toContain('acc-s3');
 
-    const webdav = await run(api.createMount({ scope: 'acc-dropbox', mode: 'webdav' }));
+    // Every cloud is mounted by default in the seeds; free these two scopes first.
+    for (const scope of ['acc-gdrive', 'acc-local']) {
+      const seeded = mountsBefore.find((m) => m.scope === scope);
+      if (seeded) await run(api.unmountMount({ id: seeded.id }));
+    }
+
+    const webdav = await run(api.createMount({ scope: 'acc-gdrive', mode: 'webdav' }));
     expect(webdav.mode).toBe('webdav');
-    expect(webdav.location).toBe('http://127.0.0.1:7420/dav/dropbox/');
+    expect(webdav.location).toBe('http://127.0.0.1:7420/dav/google-drive/');
     expect(webdav.username).toBe('skyfiles');
     expect(webdav.token).toMatch(/^sf_dav_/);
+    expect(webdav.configId).toBeTruthy();
 
     const fuse = await run(api.createMount({ scope: 'acc-local', mode: 'fuse' }));
     expect(fuse.mode).toBe('fuse');
     expect(fuse.location).toBe('~/SkyFiles/MacBook Pro');
     expect(fuse.token).toBeUndefined();
 
-    expect(await api.listMounts()).toHaveLength(mountsBefore.length + 2);
+    expect(await api.listMounts()).toHaveLength(mountsBefore.length);
 
-    await expectCode(api.createMount({ scope: 'acc-dropbox', mode: 'fuse' }), 'exists');
+    await expectCode(api.createMount({ scope: 'acc-gdrive', mode: 'fuse' }), 'exists');
+    // Deleting the saved configuration is refused while it is mounted.
+    await expectCode(api.deleteMountConfig({ id: webdav.configId! }), 'conflict');
 
-    await run(api.removeMount({ id: webdav.id }));
+    await run(api.unmountMount({ id: webdav.id }));
     const remaining = await api.listMounts();
     expect(remaining.map((m) => m.id)).not.toContain(webdav.id);
-    await expectCode(api.removeMount({ id: webdav.id }), 'not-found');
+    await expectCode(api.unmountMount({ id: webdav.id }), 'not-found');
+
+    // Unmount keeps the configuration; it can be started again and only
+    // then deleted once unmounted.
+    const configs = await api.listMountConfigs();
+    expect(configs.map((c) => c.id)).toContain(webdav.configId);
+    const restarted = await run(api.startMountConfig({ id: webdav.configId! }));
+    expect(restarted.configId).toBe(webdav.configId);
+    await run(api.unmountMount({ id: restarted.id }));
+    await run(api.deleteMountConfig({ id: webdav.configId! }));
+    expect((await api.listMountConfigs()).map((c) => c.id)).not.toContain(webdav.configId);
+    await expectCode(api.startMountConfig({ id: webdav.configId! }), 'not-found');
   });
 });
 

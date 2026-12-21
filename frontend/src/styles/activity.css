@@ -105,7 +105,14 @@
   }
 }
 
+/* Fixed-width slot (longest label is "999 transfers · 999 active"):
+   digit-count changes in the transfer counts can never resize this
+   section and shift the transfer lines that follow it. */
 .activity-summary-text {
+  display: inline-block;
+  width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.8px;
   font-weight: 640;
   letter-spacing: -0.006em;
@@ -273,64 +280,22 @@
   color: var(--activity-down);
 }
 
+/* Fixed-width slot: numeric part is always `xxx.y`, and the slot itself
+   is a constant 10ch right-aligned so `B/s` vs `MB/s` (and any rate
+   change) can never shift the arrows, badge or chevron. */
+.activity-speed-value {
+  display: inline-block;
+  min-width: 10ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .activity-bar:not(.is-busy) .activity-speed-value {
   color: var(--text-3);
   font-weight: 560;
 }
 
-.activity-badge {
-  display: inline-grid;
-  place-items: center;
-  min-width: 21px;
-  height: 21px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-2);
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  line-height: 1;
-}
-
-.activity-badge.is-active {
-  color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.activity-badge.is-warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-.activity-badge.is-idle {
-  color: var(--ok);
-  background: var(--success-soft);
-}
-
-.activity-chev {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  border-radius: 7px;
-  color: var(--text-3);
-  transition: transform 180ms ease, color 160ms ease, background 160ms ease;
-}
-
-.activity-bar:hover .activity-chev {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.activity-chev.is-open {
-  color: var(--accent);
-  transform: rotate(180deg);
-}
-
-/* ==================================================================
+.activity-bar:hover /* ==================================================================
    Sidebar Transfers shortcut
    ================================================================== */
 
@@ -1164,6 +1129,9 @@
 }
 
 .video-loading {
+  background-image: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.08) 50%, transparent 70%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
   position: absolute;
   inset: 0;
   z-index: 6;
@@ -1524,7 +1492,183 @@
   .activity-line-bar > span,
   .transfer-progress > span,
   .video-center-btn,
-  .activity-chev {
-    transition: none !important;
   }
+
+/* ---------------- Activity bar buttons + bandwidth chart card ---------------- */
+
+.activity-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.activity-speeds-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.activity-speeds-btn:hover {
+  background: var(--hover);
+}
+
+.activity-inspector-btn.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.activity-chart-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+}
+
+.activity-chart-card {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  width: 300px;
+  padding: 9px 12px 10px;
+  border-radius: 12px;
+  background: var(--popover-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-3), var(--sheen-soft);
+  backdrop-filter: blur(var(--panel-blur)) saturate(var(--chrome-sat));
+  -webkit-backdrop-filter: blur(var(--panel-blur)) saturate(var(--chrome-sat));
+  animation: popIn 160ms var(--ease-out);
+}
+
+.activity-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
+
+/* ---------------- Speed chart ---------------- */
+
+.speed-chart {
+  padding: 2px;
+}
+
+.speed-chart--compact {
+  padding: 6px 12px 0;
+}
+
+.speed-chart-legend {
+  display: flex;
+  gap: 14px;
+  justify-content: flex-end;
+  font-size: 11px;
+  font-weight: 630;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.speed-chart-legend-item.is-upload {
+  color: var(--accent);
+}
+
+.speed-chart-legend-item.is-download {
+  color: var(--activity-down);
+}
+
+.speed-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 2px;
+}
+
+/* ---------------- Transfer controls ---------------- */
+
+.transfer-check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 6px;
+  color: #fff;
+  background: color-mix(in srgb, var(--card-solid) 88%, transparent);
+  border: 1.5px solid var(--border-strong);
+}
+
+.transfer-check.is-checked {
+  background: var(--accent-solid);
+  border-color: transparent;
+  animation: popIn 140ms ease;
+}
+
+.transfer-row-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  padding: 0 10px 9px;
+}
+
+.transfers-chart {
+  flex-shrink: 0;
+}
+
+.transfers-bulk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin: 8px 12px 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--card-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  font-size: 11.8px;
+  font-weight: 640;
+}
+
+.transfers-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.transfers-page-inner {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.transfers-retry-all {
+  margin-left: auto;
+  flex-shrink: 0;
 }

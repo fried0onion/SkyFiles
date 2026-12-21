@@ -5,6 +5,11 @@
 :root {
   --workspace-gap: 0px;
   --workspace-pad: 0px;
+  /* Shared motion vocabulary (see ~/.opencode/docs/ui-design). New motion
+     should use these instead of inline cubic-bezier literals. */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.3, 1.4, 0.4, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
 :root[data-platform="macos"] {
@@ -28,6 +33,7 @@
     "activity activity";
   border-radius: var(--radius-window);
   overflow: hidden;
+  transition: grid-template-columns 220ms var(--ease-out);
   background: var(--main-bg);
   box-shadow: 0 0 0 1px var(--window-rim), 0 38px 84px -28px rgba(2, 10, 26, 0.62),
     0 14px 36px -16px rgba(2, 10, 26, 0.42);
@@ -46,6 +52,57 @@
 :root[data-platform="windows"] .app-window {
   box-shadow: 0 0 0 1px var(--window-rim), 0 30px 70px -26px rgba(2, 10, 26, 0.58),
     0 10px 28px -14px rgba(2, 10, 26, 0.4);
+}
+
+/* Icon-only sidebar rail (toggled from the sidebar footer). */
+.app-window.is-sidebar-collapsed {
+  --sidebar-w: 64px;
+}
+
+.app-window.is-sidebar-collapsed .brand-text,
+.app-window.is-sidebar-collapsed .nav-label,
+.app-window.is-sidebar-collapsed .nav-count,
+.app-window.is-sidebar-collapsed .section-head,
+.app-window.is-sidebar-collapsed .cloud-name,
+.app-window.is-sidebar-collapsed .cloud-more,
+.app-window.is-sidebar-collapsed .cache-mini,
+.app-window.is-sidebar-collapsed .dev-panel,
+.app-window.is-sidebar-collapsed .sidebar-section-toggle,
+.app-window.is-sidebar-collapsed .add-cloud-btn > span,
+.app-window.is-sidebar-collapsed .mount-all-btn > span {
+  display: none;
+}
+
+.app-window.is-sidebar-collapsed .brand-row {
+  flex-direction: column;
+  justify-content: center;
+  height: auto;
+  padding: 10px 0 8px;
+  gap: 8px;
+}
+
+.app-window.is-sidebar-collapsed .sidebar-collapse-btn {
+  margin-left: 0;
+}
+
+.app-window.is-sidebar-collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+
+.app-window.is-sidebar-collapsed .cloud-row {
+  justify-content: center;
+  padding: 0 4px;
+}
+
+.app-window.is-sidebar-collapsed .cloud-main {
+  justify-content: center;
+}
+
+.app-window.is-sidebar-collapsed .add-cloud-btn,
+.app-window.is-sidebar-collapsed .mount-all-btn {
+  justify-content: center;
+  padding: 0;
 }
 
 /* ---------------- In-window wallpaper ---------------- */
@@ -245,9 +302,10 @@
 .nav-count {
   display: grid;
   place-items: center;
-  min-width: 18px;
+  /* Fixed width so 1-digit and 3-digit counts align across nav rows. */
+  width: 26px;
   height: 18px;
-  padding: 0 5px;
+  padding: 0;
   border-radius: 999px;
   font-size: 10.6px;
   font-weight: 650;
@@ -323,6 +381,7 @@
 .cloud-list {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 1px;
 }
 
@@ -335,10 +394,10 @@
 .cloud-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   width: 100%;
   height: 31px;
-  padding: 0 8px;
+  padding: 0 4px 0 8px;
   border-radius: 8px;
   text-align: left;
   color: var(--text);
@@ -350,7 +409,47 @@
 
 :root[data-platform="macos"] .cloud-row {
   border-radius: 999px;
-  padding: 0 9px 0 7px;
+  padding: 0 5px 0 7px;
+}
+
+.cloud-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.cloud-more {
+  flex-shrink: 0;
+  opacity: 0.45;
+}
+
+.cloud-row:hover .cloud-more,
+.cloud-more.is-on,
+.cloud-more:focus-visible {
+  opacity: 1;
+}
+
+.cloud-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
+}
+
+.cloud-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 200px;
+  transform-origin: 90% 0;
+  animation: menuIn 160ms var(--ease-out);
 }
 
 .cloud-row:hover {
@@ -361,6 +460,16 @@
   background: var(--selected-row);
   box-shadow: var(--sheen-soft), 0 0 0 1px var(--border-subtle);
   font-weight: 630;
+}
+
+/* Unmounted clouds sink below the mounted ones, greyed out and inert. */
+.cloud-row.is-unmounted {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+.cloud-row.is-unmounted .cloud-main {
+  cursor: default;
 }
 
 .cloud-dot {
@@ -378,20 +487,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.mount-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-  padding: 2px 6px 2px 5px;
-  border-radius: var(--radius-chip);
-  font-size: 9.4px;
-  font-weight: 680;
-  letter-spacing: 0.025em;
-  color: var(--ok);
-  background: var(--success-soft);
 }
 
 .add-cloud-btn {
@@ -488,6 +583,44 @@
   height: 32px;
 }
 
+/* Collapsible footer section (cache meter + dev preview panel): the
+   grid-rows trick animates height without measuring content. */
+.sidebar-footer-extra {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-height: 0;
+  transition: grid-template-rows 220ms var(--ease-out);
+}
+
+.sidebar-footer-extra.is-collapsed {
+  grid-template-rows: 0fr;
+}
+
+.sidebar-footer-extra-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sidebar-collapse-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.sidebar-section-toggle {
+  align-self: center;
+}
+
+.sidebar-section-toggle svg {
+  transition: transform 180ms var(--ease-out);
+}
+
+.sidebar-section-toggle.is-collapsed svg {
+  transform: rotate(-90deg);
+}
+
 .cache-mini {
   display: flex;
   flex-direction: column;
@@ -513,19 +646,36 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   font-size: 11px;
 }
 
+/* The title truncates first when the sidebar narrows (<=1140px tiers);
+   the figures always stay fully visible inside the card. */
 .cache-mini-title {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
   color: var(--text-2);
   white-space: nowrap;
 }
 
+.cache-mini-title svg {
+  flex-shrink: 0;
+}
+
+.cache-mini-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .cache-mini-val {
+  flex-shrink: 0;
   font-weight: 640;
   color: var(--text);
   font-variant-numeric: tabular-nums;
@@ -811,7 +961,9 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  min-width: 0;
+  /* Folder navigation keeps a usable minimum at small widths: the search
+     box and actions shrink first, breadcrumbs never collapse to zero. */
+  min-width: 118px;
   padding: 2px 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -997,16 +1149,17 @@
   height: 34px;
 }
 
+.tb-select.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
 .toolbar-actions .icon-btn--toggle.is-on {
   background: var(--accent-soft);
   color: var(--accent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.tb-mount {
-  height: 34px;
-  padding: 0 13px;
-  margin-left: 2px;
 }
 
 /* ==================================================================
@@ -1074,13 +1227,52 @@
     --inspector-w: 296px;
   }
 
+  /* Search collapses to an icon in small views; it expands on focus
+     (clicking the icon focuses the input) or while a query is active. */
   .tb-search {
-    flex-basis: 172px;
-    width: 172px;
+    flex: 0 0 34px;
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+    justify-content: center;
+    transition: flex-basis 180ms var(--ease-out), width 180ms var(--ease-out), border-color 150ms ease,
+      box-shadow 150ms ease, background 150ms ease;
+  }
+
+  .tb-search input {
+    width: 0;
+    opacity: 0;
+    padding: 0;
+    flex: none;
+  }
+
+  .tb-search:focus-within,
+  .tb-search.is-active {
+    flex: 0 0 168px;
+    width: 168px;
+    min-width: 168px;
+    padding: 0 8px 0 10px;
+    justify-content: flex-start;
+  }
+
+  .tb-search:focus-within input,
+  .tb-search.is-active input {
+    width: auto;
+    flex: 1;
+    opacity: 1;
   }
 
   .tb-search-kbd {
     display: none;
+  }
+
+  /* Icon-only toolbar buttons in small views (back/forward already are). */
+  .toolbar .tb-btn .btn-text {
+    display: none;
+  }
+
+  .toolbar .tb-btn {
+    padding: 0 9px;
   }
 
   .toolbar {
@@ -1091,28 +1283,33 @@
   :root[data-platform="macos"] .toolbar {
     padding-left: 12px;
   }
-
-  .brand-tag {
-    display: none;
-  }
 }
 
 @media (max-width: 1020px) {
-  .toolbar .tb-btn .btn-text {
-    display: none;
+  .tb-search:focus-within,
+  .tb-search.is-active {
+    flex-basis: 132px;
+    width: 132px;
+    min-width: 132px;
   }
 
-  .toolbar .tb-btn {
-    padding: 0 9px;
-  }
-
-  .tb-search {
-    flex-basis: 150px;
-    width: 150px;
+  .toolbar-actions {
+    gap: 4px;
   }
 
   .tools-hide-narrow {
     display: none;
+  }
+
+  /* Narrower mock captions + matching reservation (mock preview only;
+     the real build's native captions are drawn by the OS). */
+  .caption-btn {
+    width: 38px;
+  }
+
+  :root[data-backend="mock"][data-platform="windows"] .toolbar,
+  :root[data-backend="mock"][data-platform="linux"] .toolbar {
+    padding-right: 114px;
   }
 }
 

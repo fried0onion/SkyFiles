@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, type ChangeEvent, type CSSProperties } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   FolderPlus,
-  HardDriveDownload,
   LayoutGrid,
   List,
+  ListChecks,
   Loader2,
   Minus,
-  PanelRight,
   Search,
   Square,
   Star,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api, type UploadFileMeta, type ViewName } from '../api';
 import { cx } from '../lib/cx';
+import { useSegPill } from '../lib/useSegPill';
 import { modKey } from '../lib/format';
 import { useApp } from '../state/store';
 import { ProviderGlyph } from './ProviderGlyph';
@@ -25,6 +25,7 @@ const PAGE_TITLES: Record<Exclude<ViewName, 'files'>, string> = {
   favorites: 'Favorites',
   recent: 'Recent',
   mounts: 'Mounts',
+  transfers: 'Transfers',
   settings: 'Settings',
 };
 
@@ -38,13 +39,12 @@ export function Toolbar() {
     searchInputRef,
     canBack,
     canForward,
-    loading,
     skin,
     viewMode,
-    inspectorOpen,
     currentFolder,
     folderLockedBy,
     uploading,
+    transfers,
     goBack,
     goForward,
     navigate,
@@ -52,12 +52,14 @@ export function Toolbar() {
     changeSearch,
     clearSearch,
     setViewMode,
-    toggleInspector,
+    selectMode,
+    toggleSelectMode,
     toggleFavorite,
     openModal,
     uploadToCurrent,
     pushToast,
   } = useApp();
+  const viewPill = useSegPill(viewMode === 'grid' ? 0 : 1);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const crumbsRef = useRef<HTMLDivElement>(null);
@@ -105,10 +107,12 @@ export function Toolbar() {
   const isFiles = loc.view === 'files';
   const showPath = isFiles && !searchActive;
   const showFileActions = isFiles && !searchActive;
+  // Explicit multi-select mode: only where there are items to pick.
+  const showSelectButton =
+    (isFiles && (!!loc.accountId || searchActive)) || loc.view === 'favorites';
   const showViewToggle = isFiles || loc.view === 'favorites';
   // The inspector toggle is available in every view, matching the pane
   // itself (see AppShell): it must not vanish on Recent/Mounts/Settings.
-  const showInspectorToggle = true;
 
   const writeBlockReason = !loc.accountId
     ? 'Open a cloud first — uploads land in the folder you are viewing.'
@@ -149,10 +153,17 @@ export function Toolbar() {
     openModal({ type: 'newFolder' });
   };
 
-  const handleMount = () => {
-    const scope = isFiles && loc.accountId && !searchActive ? loc.accountId : undefined;
-    openModal({ type: 'mount', scope });
-  };
+  const activeUploads = transfers.filter(
+    (t) => t.kind === 'upload' && (t.status === 'running' || t.status === 'verifying' || t.status === 'queued'),
+  );
+  const uploadPct =
+    uploading && activeUploads.length && activeUploads.every((t) => t.totalBytes > 0)
+      ? Math.min(
+          1,
+          activeUploads.reduce((a, t) => a + t.transferredBytes, 0) /
+            Math.max(1, activeUploads.reduce((a, t) => a + t.totalBytes, 0)),
+        )
+      : null;
 
   return (
     <header className="toolbar" aria-label="Toolbar">
@@ -255,7 +266,13 @@ export function Toolbar() {
         )}
       </div>
 
-      <div className={cx('tb-search', searchActive && 'is-active')}>
+      <div
+        className={cx('tb-search', searchActive && 'is-active')}
+        onClick={() => {
+          // Collapsed search icon (small widths): clicking it expands by focusing the input.
+          if (window.matchMedia('(max-width: 1140px)').matches) searchInputRef.current?.focus();
+        }}
+      >
         {searching ? <Loader2 size={15} className="spin tb-search-icon" /> : <Search size={15} className="tb-search-icon" />}
         <input
           ref={searchInputRef}
@@ -290,7 +307,7 @@ export function Toolbar() {
         {showFileActions ? (
           <button
             type="button"
-            className={cx('icon-btn', currentFolder?.favorite && 'is-starred')}
+            className={cx('icon-btn tools-hide-narrow', currentFolder?.favorite && 'is-starred')}
             onClick={handleStar}
             aria-pressed={Boolean(currentFolder?.favorite)}
             title={
@@ -307,9 +324,16 @@ export function Toolbar() {
         ) : null}
 
         {showViewToggle ? (
-          <div className="seg-control seg-control--icons" role="group" aria-label="View mode">
+          <div
+            className="seg-control seg-control--icons seg-has-pill"
+            role="group"
+            aria-label="View mode"
+            ref={viewPill.ref}
+          >
+            <span className="seg-pill" style={viewPill.pillStyle} aria-hidden="true" />
             <button
               type="button"
+              data-seg
               className={cx('seg-btn seg-btn--icon', viewMode === 'grid' && 'is-active')}
               onClick={() => setViewMode('grid')}
               title="Grid view"
@@ -320,6 +344,7 @@ export function Toolbar() {
             </button>
             <button
               type="button"
+              data-seg
               className={cx('seg-btn seg-btn--icon', viewMode === 'list' && 'is-active')}
               onClick={() => setViewMode('list')}
               title="List view"
@@ -331,22 +356,27 @@ export function Toolbar() {
           </div>
         ) : null}
 
-        {showInspectorToggle ? (
-          <button
-            type="button"
-            className={cx('icon-btn icon-btn--toggle', inspectorOpen && 'is-on')}
-            onClick={toggleInspector}
-            aria-pressed={inspectorOpen}
-            title={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
-            aria-label="Toggle inspector"
-          >
-            <PanelRight size={17} />
-          </button>
+        {showSelectButton ? (
+          <>
+            <span className="tb-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className={cx('btn btn-secondary tb-btn tb-select', selectMode && 'is-on')}
+              onClick={toggleSelectMode}
+              aria-pressed={selectMode}
+              title={selectMode ? 'Done selecting — click items to add or remove them' : 'Select multiple items'}
+              aria-label={selectMode ? 'Done selecting' : 'Select multiple items'}
+            >
+              <ListChecks size={15} />
+              <span className="btn-text">{selectMode ? 'Done' : 'Select'}</span>
+            </button>
+          </>
+        ) : showFileActions ? (
+          <span className="tb-divider" aria-hidden="true" />
         ) : null}
 
         {showFileActions ? (
           <>
-            <span className="tb-divider" aria-hidden="true" />
             <button
               type="button"
               className={cx('btn btn-secondary tb-btn', !canWrite && 'is-blocked')}
@@ -354,6 +384,9 @@ export function Toolbar() {
               title={canWrite ? 'Upload files to this folder' : writeBlockReason}
               aria-disabled={!canWrite}
               aria-label="Upload files"
+              data-busy={uploading || undefined}
+              data-progress={uploadPct !== null ? '' : undefined}
+              style={uploadPct !== null ? ({ '--progress': uploadPct } as CSSProperties) : undefined}
             >
               {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
               <span className="btn-text">Upload</span>
@@ -371,15 +404,6 @@ export function Toolbar() {
           </>
         ) : null}
 
-        <button
-          type="button"
-          className="btn btn-primary tb-mount"
-          onClick={handleMount}
-          title="Mount clouds as a local drive or WebDAV share"
-        >
-          {loading ? <Loader2 size={15} className="spin" /> : <HardDriveDownload size={15.5} />}
-          <span className="btn-text">Mount</span>
-        </button>
       </div>
 
       <input ref={fileInputRef} type="file" multiple hidden onChange={onPickFiles} aria-hidden="true" tabIndex={-1} />

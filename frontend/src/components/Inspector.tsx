@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -15,8 +16,9 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { unifiedPath, type RemoteFile } from '../api';
+import { api, unifiedPath, type OpenWithApp, type RemoteFile } from '../api';
 import { cx } from '../lib/cx';
+import { useSegPill } from '../lib/useSegPill';
 import { formatBytes, formatDateTime, pluralize, relativeTime } from '../lib/format';
 import { kindOf } from '../lib/fileKind';
 import { useApp } from '../state/store';
@@ -47,19 +49,8 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
   const art = declared && declared !== 'none' ? declared : (kindArt ?? declared ?? 'none');
   const isImage = art === 'image';
   const isVideo = art === 'video';
-  const duration = file.preview?.duration;
 
   const isText = art === 'text' || art === 'code';
-  const note = file.isDir
-    ? `Folder preview${file.preview?.summary ? ` · ${file.preview.summary}` : ''}`
-    : isImage
-      ? 'Local 720p thumbnail · click to open full screen'
-      : isVideo
-        ? `Poster frame${duration ? ` · ${duration}` : ''} · plays in the in-app player`
-        : isText
-          ? 'Click to open the file content'
-          : 'Local 720p thumbnail · generated on this device only';
-
   if (isImage || isVideo || isText) {
     return (
       <>
@@ -81,7 +72,6 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
             </span>
           )}
         </button>
-        <p className="insp-preview-note">{note}</p>
       </>
     );
   }
@@ -91,7 +81,6 @@ function PreviewBlock({ file }: { file: RemoteFile }) {
       <div className={cx('insp-preview', file.isDir && 'is-folder')}>
         <Thumbnail file={file} />
       </div>
-      <p className="insp-preview-note">{note}</p>
     </>
   );
 }
@@ -118,7 +107,6 @@ function SingleDetails({ file }: { file: RemoteFile }) {
   const {
     openItem,
     openExternally,
-    openLightbox,
     toggleFavorite,
     togglePin,
     downloadFile,
@@ -136,36 +124,45 @@ function SingleDetails({ file }: { file: RemoteFile }) {
     : file.pinned
       ? 'Available offline'
       : 'On demand';
-  const cacheHint = file.isDir
-    ? 'Folders load as you browse them'
-    : file.pinned
-      ? 'Pinned in the local cache on this device'
-      : 'Stays in the cloud until you open or pin it';
   const thumbsOn = settings?.thumbnailsEnabled ?? true;
 
   const handleOpen = () => {
     if (file.isDir) {
       openItem(file);
-    } else if (art === 'image' || art === 'video') {
-      openLightbox(file);
     } else {
       void openExternally(file, 'open');
     }
   };
 
-  const openLabel = file.isDir ? 'Open folder' : art === 'video' ? 'Play' : 'Open';
-  const openTitle = file.isDir
-    ? 'Open this folder in the file browser'
-    : art === 'image'
-      ? 'Open full screen'
-      : art === 'video'
-        ? 'Play in the in-app player'
-        : 'Open in the default app (demo)';
+  const openLabel = file.isDir ? 'Open folder' : 'Open';
+  const openTitle = file.isDir ? 'Open this folder in the file browser' : 'Open in the default app';
   const editTitle = readLocked
-    ? 'Read only while opened in a mounted drive. Editing is unavailable until it closes.'
+    ? 'Read only while opened in a mounted drive.'
     : writeLocked
-      ? 'Continue editing in SkyFiles'
-      : 'Edit in SkyFiles';
+      ? 'Continue editing in the default app'
+      : 'Edit in the default app';
+
+  // "Open with" app picker (loaded lazily per file).
+  const [owOpen, setOwOpen] = useState(false);
+  const [owApps, setOwApps] = useState<OpenWithApp[] | null>(null);
+  useEffect(() => {
+    setOwOpen(false);
+    setOwApps(null);
+  }, [file.accountId, file.path]);
+  const toggleOpenWith = (): void => {
+    const next = !owOpen;
+    setOwOpen(next);
+    if (next && owApps === null) {
+      void api
+        .listOpenWithApps({ accountId: file.accountId, path: file.path })
+        .then(setOwApps)
+        .catch(() => setOwApps([]));
+    }
+  };
+  const chooseApp = (app?: string): void => {
+    setOwOpen(false);
+    void openExternally(file, 'open', app);
+  };
 
   return (
     <div className="insp-single">
@@ -202,14 +199,7 @@ function SingleDetails({ file }: { file: RemoteFile }) {
         ) : (
           <>
             <button type="button" className="btn btn-primary insp-open" onClick={handleOpen} title={openTitle}>
-              {art === 'image' ? (
-                <Maximize2 size={14.5} />
-              ) : art === 'video' ? (
-                <Play size={14.5} fill="currentColor" strokeWidth={0} />
-              ) : (
-                <ExternalLink size={15} />
-              )}{' '}
-              {openLabel}
+              <ExternalLink size={15} /> {openLabel}
             </button>
             <button
               type="button"
@@ -221,6 +211,35 @@ function SingleDetails({ file }: { file: RemoteFile }) {
             >
               <Pencil size={14.5} /> {writeLocked ? 'Continue' : 'Edit'}
             </button>
+            <div className="open-with-wrap">
+              <button
+                type="button"
+                className="btn btn-secondary insp-openwith"
+                aria-expanded={owOpen}
+                aria-haspopup="menu"
+                title="Open with another app"
+                onClick={toggleOpenWith}
+              >
+                Open with <ChevronDown size={14} />
+              </button>
+              {owOpen ? (
+                <>
+                  <div className="cloud-menu-backdrop" onMouseDown={() => setOwOpen(false)} />
+                  <div className="menu open-with-menu" role="menu" aria-label="Open with">
+                    <button type="button" role="menuitem" className="menu-item" onClick={() => chooseApp(undefined)}>
+                      <span className="menu-item-icon"><ExternalLink size={14.5} /></span>
+                      <span className="menu-item-label">Default app</span>
+                    </button>
+                    {(owApps ?? []).map((a) => (
+                      <button key={a.id} type="button" role="menuitem" className="menu-item" onClick={() => chooseApp(a.id)}>
+                        <span className="menu-item-label">{a.label}</span>
+                      </button>
+                    ))}
+                    {owApps === null ? <div className="menu-label">Loading apps…</div> : null}
+                  </div>
+                </>
+              ) : null}
+            </div>
           </>
         )}
       </div>
@@ -298,7 +317,6 @@ function SingleDetails({ file }: { file: RemoteFile }) {
               <span className="avail-dot" />
               {cacheLabel}
             </span>
-            <div className="meta-hint">{cacheHint}</div>
           </dd>
         </div>
         {!file.isDir && art !== 'folder' ? (
@@ -464,9 +482,6 @@ function MultiInspector({ files }: { files: RemoteFile[] }) {
         </button>
       </div>
 
-      <p className="multi-hint">
-        Right-click the selection to rename, mount or delete. Select a single item to see its full preview.
-      </p>
     </div>
   );
 }
@@ -482,18 +497,6 @@ function InspectorEmpty() {
         <Sparkles size={26} />
       </div>
       <h3>Nothing selected</h3>
-      <p>Select a file or folder to see its preview, details and quick actions here.</p>
-      <ul className="insp-tips">
-        <li>
-          <span className="tip-key">Double-click</span> opens a preview or enters a folder
-        </li>
-        <li>
-          <span className="tip-key">Right-click</span> for pin, rename, mount and delete
-        </li>
-        <li>
-          <span className="tip-key">Ctrl / ⌘ + click</span> selects several items
-        </li>
-      </ul>
     </div>
   );
 }
@@ -508,19 +511,32 @@ export function Inspector() {
     primaryFile,
     transferSummary,
   } = useApp();
-  if (!inspectorOpen) return null;
+  const tabsRefPill = useSegPill(['details', 'activity', 'transfers'].indexOf(inspectorTab));
+  // No early return: App keeps the pane mounted after first open so the
+  // close can animate (width collapse) instead of teleporting away.
 
   const count = selectedFiles.length;
   const activeTransfers = transferSummary?.activeCount ?? 0;
 
   return (
-    <aside className="inspector" aria-label="Inspector">
+    <aside
+      className={cx('inspector', !inspectorOpen && 'is-closed')}
+      aria-label="Inspector"
+      aria-hidden={!inspectorOpen || undefined}
+    >
       <header className="inspector-head">
-        <div className="inspector-tabs" role="tablist" aria-label="Inspector sections">
+        <div
+          className="inspector-tabs"
+          role="tablist"
+          aria-label="Inspector sections"
+          ref={tabsRefPill.ref}
+        >
+          <span className="seg-pill" style={tabsRefPill.pillStyle} aria-hidden="true" />
           <button
             type="button"
             role="tab"
             aria-selected={inspectorTab === 'details'}
+            data-seg
             className={cx('insp-tab', inspectorTab === 'details' && 'is-active')}
             onClick={() => setInspectorTab('details')}
           >
@@ -530,6 +546,7 @@ export function Inspector() {
             type="button"
             role="tab"
             aria-selected={inspectorTab === 'activity'}
+            data-seg
             className={cx('insp-tab', inspectorTab === 'activity' && 'is-active')}
             onClick={() => setInspectorTab('activity')}
           >
@@ -539,6 +556,7 @@ export function Inspector() {
             type="button"
             role="tab"
             aria-selected={inspectorTab === 'transfers'}
+            data-seg
             className={cx('insp-tab', 'insp-tab--transfers', inspectorTab === 'transfers' && 'is-active')}
             onClick={() => setInspectorTab('transfers')}
           >

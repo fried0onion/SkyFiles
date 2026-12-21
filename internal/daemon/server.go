@@ -381,11 +381,50 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		if a.Limit <= 0 {
 			a.Limit = 200
 		}
-		return s.engine.Activity().List(a.Limit), nil
+		records := s.engine.Activity().List(a.Limit)
+		for i := range records {
+			if records[i].Status == "failed" || records[i].Status == "canceled" {
+				records[i].Resumable = s.engine.TransferResumable(records[i])
+			}
+		}
+		return records, nil
 	case "transfers.summary":
 		return s.engine.Activity().Summary(), nil
 	case "transfers.clearHistory":
 		return map[string]any{"ok": true}, s.engine.Activity().ClearHistory()
+	case "transfers.pause":
+		var a struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, s.engine.PauseTransfer(a.ID)
+	case "transfers.resume":
+		var a struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, s.engine.ResumeTransfer(a.ID)
+	case "transfers.cancel":
+		var a struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, s.engine.CancelTransfer(a.ID)
+	case "transfers.retry":
+		var a struct {
+			ID      string `json:"id"`
+			Restart bool   `json:"restart"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, s.engine.RetryTransfer(a.ID, a.Restart)
 	case "accounts.add":
 		return s.accountsAdd(ctx, raw)
 	case "accounts.remove":
@@ -434,6 +473,29 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return s.filesRead(ctx, raw)
 	case "files.download":
 		return s.filesDownload(ctx, raw)
+	case "files.open":
+		var a struct {
+			AccountID string `json:"accountId"`
+			Path      string `json:"path"`
+			Mode      string `json:"mode"`
+			App       string `json:"app"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		res, err := s.engine.OpenFile(ctx, a.AccountID, a.Path, a.Mode, a.App)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "message": res.Message, "localPath": res.LocalPath}, nil
+	case "files.openWithApps":
+		var a struct {
+			Path string `json:"path"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		return s.engine.OpenWithApps(a.Path), nil
 	case "files.upload":
 		return s.filesUpload(ctx, raw)
 	case "files.mkdir":
@@ -655,6 +717,46 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 			key = a.Location
 		}
 		return map[string]any{"ok": true}, s.mounts.Unmount(ctx, key)
+	case "mounts.configs":
+		if s.mounts == nil {
+			return []model.MountConfig{}, nil
+		}
+		return s.mounts.Configs(), nil
+	case "mounts.startConfig":
+		var a struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if s.mounts == nil {
+			return nil, APIErrorf("unavailable", "mount manager is not available")
+		}
+		return s.mounts.StartConfig(ctx, a.ID)
+	case "mounts.deleteConfig":
+		var a struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if s.mounts == nil {
+			return nil, APIErrorf("unavailable", "mount manager is not available")
+		}
+		return map[string]any{"ok": true}, s.mounts.DeleteConfig(ctx, a.ID)
+	case "mounts.updateConfig":
+		var a struct {
+			ID     string `json:"id"`
+			Mode   string `json:"mode"`
+			Target string `json:"target"`
+		}
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if s.mounts == nil {
+			return nil, APIErrorf("unavailable", "mount manager is not available")
+		}
+		return s.mounts.UpdateConfig(ctx, a.ID, a.Mode, a.Target)
 	case "media.url":
 		return s.mediaURL(raw)
 	case "media.info":
@@ -767,6 +869,14 @@ func (s *Server) accountsAdd(ctx context.Context, raw json.RawMessage) (any, err
 		s.engine.Reload()
 		return nil, fmt.Errorf("connection test failed: %w", err)
 	}
+	// Mounted by default: a newly connected cloud is available as a drive
+	// right away (files still hydrate on demand). A mount failure must not
+	// fail the account add — it can be mounted manually later.
+	if s.mounts != nil {
+		if err := s.mounts.EnsureAccountMounted(ctx, acc.ID); err != nil {
+			debuglog.Warnf("daemon", "auto-mount new account failed account=%s err=%v", acc.ID, err)
+		}
+	}
 	return acc, nil
 }
 
@@ -787,6 +897,13 @@ func (s *Server) accountsRemove(ctx context.Context, raw json.RawMessage) (any, 
 		for _, m := range s.mounts.List() {
 			if m.Scope == acc.ID {
 				_ = s.mounts.Unmount(ctx, m.ID)
+			}
+		}
+		// The account is going away, so its saved mount configuration
+		// goes with it (still only local setup, never cloud files).
+		for _, cfg := range s.mounts.Configs() {
+			if cfg.Scope == acc.ID {
+				_ = s.mounts.DeleteConfig(ctx, cfg.ID)
 			}
 		}
 	}

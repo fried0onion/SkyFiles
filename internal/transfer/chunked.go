@@ -28,6 +28,9 @@ type UploadSession struct {
 	AccountID  string `json:"accountId"`
 	RemotePath string `json:"remotePath"`
 	LocalPath  string `json:"localPath"`
+	// SourcePath is the original local source file (set by UploadLocalPath)
+	// so a failed/canceled upload can be resumed or restarted later.
+	SourcePath string `json:"sourcePath,omitempty"`
 	// Size is the declared total byte count (-1 when unknown at creation) and
 	// Received is the contiguous prefix already written to staging.
 	Size     int64 `json:"size"`
@@ -66,6 +69,7 @@ type uploadSessionJournal struct {
 	AccountID      string    `json:"accountId"`
 	RemotePath     string    `json:"remotePath"`
 	LocalPath      string    `json:"localPath"`
+	SourcePath     string    `json:"sourcePath,omitempty"`
 	Size           int64     `json:"size"`
 	Overwrite      bool      `json:"overwrite"`
 	ExpectedSHA256 string    `json:"expectedSha256,omitempty"`
@@ -82,6 +86,7 @@ func (j *uploadSessionJournal) session() UploadSession {
 		AccountID:  j.AccountID,
 		RemotePath: j.RemotePath,
 		LocalPath:  j.LocalPath,
+		SourcePath: j.SourcePath,
 		Size:       j.Size,
 		Received:   j.Received,
 		Overwrite:  j.Overwrite,
@@ -183,6 +188,18 @@ func (m *Manager) CreateUpload(accountID, remotePath string, size int64, overwri
 }
 
 // GetUpload loads one upload session.
+// SetUploadSourcePath records the original local source file for a session
+// so the upload can be resumed or restarted after a failure.
+func (m *Manager) SetUploadSourcePath(id, sourcePath string) error {
+	j, err := m.readSessionJournal(id)
+	if err != nil {
+		return err
+	}
+	j.SourcePath = sourcePath
+	j.UpdatedAt = m.now()
+	return m.writeJSONAtomic(m.uploadSessionJSONPath(id), j)
+}
+
 func (m *Manager) GetUpload(id string) (*UploadSession, error) {
 	j, err := m.readSessionJournal(id)
 	if err != nil {

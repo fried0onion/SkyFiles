@@ -24,9 +24,12 @@ import {
   type FileRef,
   type ListDirRequest,
   type ListDirResult,
+  type MountConfig,
+  type MountMode,
   type MountRecord,
   type MountSuggestion,
   type OpenResult,
+  type OpenWithApp,
   type PlatformInfo,
   type PlaybackInfo,
   type PreviewArt,
@@ -120,6 +123,17 @@ interface GoMountRecord {
   token?: string;
   startedAt: string;
   status?: string;
+  configId?: string;
+}
+
+interface GoMountConfig {
+  id: string;
+  scope: string;
+  scopeName: string;
+  mode: 'fuse' | 'webdav';
+  target?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 interface GoProviderSpec {
@@ -522,6 +536,19 @@ function toFrontendMount(g: GoMountRecord): MountRecord {
     token: g.token,
     startedAt: g.startedAt,
     status: g.status === 'mounted' ? 'live' : g.status || 'live',
+    configId: g.configId || undefined,
+  };
+}
+
+function toFrontendMountConfig(g: GoMountConfig): MountConfig {
+  return {
+    id: g.id,
+    scope: g.scope,
+    scopeName: g.scopeName,
+    mode: g.mode,
+    target: g.target || undefined,
+    createdAt: g.createdAt,
+    updatedAt: g.updatedAt,
   };
 }
 
@@ -957,22 +984,21 @@ export function createWailsApi(): SkyApi {
       };
     },
 
-    async openFile(req: FileRef & { mode: 'open' | 'edit' }): Promise<OpenResult> {
+    async openFile(req: FileRef & { mode: 'open' | 'edit'; app?: string }): Promise<OpenResult> {
       await ensureBooted();
-      const acc = accountById(req.accountId);
-      await rpc('recent.add', {
-        path: stuck(acc, req.path),
-        accountId: acc.id,
-        name: baseName(req.path),
-        action: req.mode === 'edit' ? 'edited' : 'opened',
+      const res = await rpc<{ message?: string; localPath?: string }>('files.open', {
+        accountId: req.accountId,
+        path: req.path,
+        mode: req.mode,
+        app: req.app ?? '',
       });
-      if (req.mode === 'edit') {
-        return {
-          ok: true,
-          message: `Use Preview for a quick look, or edit “${baseName(req.path)}” through a mounted drive to keep cross-app leases.`,
-        };
-      }
-      return { ok: true, message: `Opened “${baseName(req.path)}” in the SkyFiles preview.` };
+      return { ok: true, message: res?.message, localPath: res?.localPath };
+    },
+
+    async listOpenWithApps(req: FileRef): Promise<OpenWithApp[]> {
+      await ensureBooted();
+      const list = await rpc<OpenWithApp[] | null>('files.openWithApps', { path: req.path });
+      return list ?? [];
     },
 
     async recordRecent(req: FileRef & { action: string }): Promise<void> {
@@ -1030,8 +1056,29 @@ export function createWailsApi(): SkyApi {
       return toFrontendMount(rec);
     },
 
-    async removeMount(req: { id: string }): Promise<void> {
+    async unmountMount(req: { id: string }): Promise<void> {
       await rpc('mounts.unmount', { id: req.id });
+    },
+
+    async listMountConfigs(): Promise<MountConfig[]> {
+      const list = await rpc<GoMountConfig[] | null>('mounts.configs');
+      return (list ?? []).map(toFrontendMountConfig);
+    },
+
+    async startMountConfig(req: { id: string }): Promise<MountRecord> {
+      const rec = await rpc<GoMountRecord>('mounts.startConfig', { id: req.id });
+      return toFrontendMount(rec);
+    },
+
+    async updateMountConfig(req: { id: string; mode: MountMode; location?: string }): Promise<MountConfig> {
+      const args: Record<string, unknown> = { id: req.id, mode: req.mode };
+      if (req.location) args.target = req.location;
+      const cfg = await rpc<GoMountConfig>('mounts.updateConfig', args);
+      return toFrontendMountConfig(cfg);
+    },
+
+    async deleteMountConfig(req: { id: string }): Promise<void> {
+      await rpc('mounts.deleteConfig', { id: req.id });
     },
 
     async listTransfers(limit?: number): Promise<TransferRecord[]> {
@@ -1055,6 +1102,22 @@ export function createWailsApi(): SkyApi {
           failedCount: 0,
         }
       );
+    },
+
+    async pauseTransfer(req: { id: string }): Promise<void> {
+      await rpc('transfers.pause', { id: req.id });
+    },
+
+    async resumeTransfer(req: { id: string }): Promise<void> {
+      await rpc('transfers.resume', { id: req.id });
+    },
+
+    async cancelTransfer(req: { id: string }): Promise<void> {
+      await rpc('transfers.cancel', { id: req.id });
+    },
+
+    async retryTransfer(req: { id: string; restart: boolean }): Promise<void> {
+      await rpc('transfers.retry', { id: req.id, restart: req.restart });
     },
 
     async clearTransferHistory(): Promise<void> {
